@@ -226,28 +226,81 @@ route('users', 'Users', 'admin', crudPage({
 }));
 
 /* ====================== items ====================== */
+const itemBody = (i, o = {}) => ({ name: i.name, price: i.price, cost: i.cost, category_id: i.category_id, subcategory_id: i.subcategory_id, brand_id: i.brand_id, unit_id: i.unit_id, supplier_id: i.supplier_id,
+  barcode: i.barcode, note: i.note, active: !!i.active, name_ur: i.name_ur || '', track_stock: !!i.track_stock, reorder_level: i.reorder_level || 0, sizes: i.sizes.map(s => ({ ...s })), modifier_ids: [...(i.modifier_ids || [])], ...o });
 route('items', 'Items', 'cashier', async el => {
-  const st = { q: '', cat: '' };
-  const draw = () => {
-    const rows = L.items.filter(i => (!st.cat || i.category_id === +st.cat) && (!st.q || (i.name + ' ' + (i.barcode || '')).toLowerCase().includes(st.q.toLowerCase())));
-    const canW = can('manager');
-    el.innerHTML = `<div class="card"><div class="row"><div class="auto"><h2 style="margin:0">Items (${rows.length})</h2></div>
-      <div><input id="q" placeholder="Search name or barcode…" value="${esc(st.q)}"></div>
-      <div><select id="cf"><option value="">All categories</option>${opts('categories').map(o => `<option value="${o.v}" ${String(o.v) === String(st.cat) ? 'selected' : ''}>${esc(o.l)}</option>`).join('')}</select></div>
-      ${canW ? '<div class="auto"><button data-a="add">+ Add item</button></div>' : ''}</div>
-      <div class="tbl"><table><tr><th>Name</th><th>Category</th><th>Sub-category</th><th class="r">Price</th><th class="r">Cost</th><th>Sizes</th><th>Available</th>${canW ? '<th></th>' : ''}</tr>
-      ${rows.map(i => `<tr><td><b>${esc(i.name)}</b>${i.barcode ? `<br><small class="mut">${esc(i.barcode)}</small>` : ''}</td><td>${esc(i.category_name)}</td><td>${esc(i.subcategory_name)}</td>
+  const st = { q: '', cat: '', sub: '', status: '', stock: '', group: 'cat', shut: new Set(), sel: new Set() };
+  const canW = can('manager');
+  const filtered = () => L.items.filter(i => (!st.cat || i.category_id === +st.cat) && (!st.sub || i.subcategory_id === +st.sub)
+    && (!st.status || (st.status === 'on' ? i.active : !i.active))
+    && (!st.stock || (st.stock === 'tracked' ? i.track_stock : st.stock === 'low' ? i.track_stock && i.stock_qty <= i.reorder_level : !i.track_stock))
+    && (!st.q || (i.name + ' ' + (i.barcode || '') + ' ' + (i.name_ur || '')).toLowerCase().includes(st.q.toLowerCase())));
+  const rowHTML = i => `<tr class="${st.sel.has(i.id) ? 'picked' : ''}">${canW ? `<td style="width:30px"><input type="checkbox" data-pick="${i.id}" ${st.sel.has(i.id) ? 'checked' : ''}></td>` : ''}
+      <td><b>${esc(i.name)}</b>${i.name_ur ? ` <span class="ur">${esc(i.name_ur)}</span>` : ''}${i.barcode ? `<br><small class="mut">${esc(i.barcode)}</small>` : ''}</td><td>${esc(i.category_name)}</td><td>${esc(i.subcategory_name)}</td>
       <td class="r">${fmt(i.price)}</td><td class="r">${fmt(i.cost)}</td><td>${i.sizes.map(s => esc(s.name) + ' ' + s.price).join(', ')}</td>
       <td>${canW ? `<label class="sw"><input type="checkbox" data-a="tog" data-id="${i.id}" ${i.active ? 'checked' : ''}><i></i></label>` : yes(i.active)}</td>
-      ${canW ? `<td class="acts r"><button class="sm sec" data-a="edit" data-id="${i.id}">Edit</button><button class="sm bad" data-a="del" data-id="${i.id}">Delete</button></td>` : ''}</tr>`).join('') || '<tr><td class="empty" colspan="8">No items found.</td></tr>'}</table></div></div>`;
-    const q = $('#q', el); q.oninput = () => { st.q = q.value; const p = q.value.length; draw(); const n = $('#q', el); n.focus(); n.setSelectionRange(p, p); };
-    $('#cf', el).onchange = e => { st.cat = e.target.value; draw(); };
+      ${canW ? `<td class="acts r"><details class="dd"><summary>Actions ▾</summary><div class="ddm">
+        <button data-a="edit" data-id="${i.id}">✎ Edit item</button><button data-a="dup" data-id="${i.id}">⧉ Duplicate</button><button data-a="price" data-id="${i.id}">💲 Change price / cost</button>
+        <button data-a="avail" data-id="${i.id}">${i.active ? '⛔ Mark unavailable' : '✅ Mark available'}</button><button data-a="move" data-id="${i.id}">📂 Move to category…</button><hr><button class="red" data-a="del" data-id="${i.id}">🗑 Delete</button></div></details></td>` : ''}</tr>`;
+  const draw = () => {
+    const rows = filtered(), cols = canW ? 9 : 7, subs = L.subcategories.filter(x => !st.cat || x.category_id === +st.cat);
+    const gkey = i => st.group === 'cat' ? (i.category_name || '(no category)') : st.group === 'sub' ? ((i.category_name || '—') + ' › ' + (i.subcategory_name || '(none)')) : '';
+    let body = '';
+    if (st.group) {
+      const g = {}; for (const i of rows) (g[gkey(i)] ||= []).push(i);
+      body = Object.keys(g).sort().map(k => `<tr class="grow" data-gk="${esc(k)}"><td colspan="${cols}"><b>${st.shut.has(k) ? '▸' : '▾'} ${esc(k)}</b> <span class="pill">${g[k].length}</span></td></tr>${st.shut.has(k) ? '' : g[k].map(rowHTML).join('')}`).join('');
+    } else body = rows.map(rowHTML).join('');
+    const n = st.sel.size;
+    el.innerHTML = `<div class="card"><div class="row"><div class="auto"><h2 style="margin:0">Items (${rows.length})</h2></div>
+      <div><input id="q" placeholder="Search name, Urdu name or barcode…" value="${esc(st.q)}"></div>
+      ${canW ? '<div class="auto"><button data-a="add">+ Add item</button></div>' : ''}</div>
+      <div class="row" style="margin-top:8px">
+       <div><label>Category</label><select id="cf"><option value="">All categories</option>${opts('categories').map(o => `<option value="${o.v}" ${String(o.v) === String(st.cat) ? 'selected' : ''}>${esc(o.l)}</option>`).join('')}</select></div>
+       <div><label>Sub-category</label><select id="sf"><option value="">All sub-categories</option>${subs.map(x => `<option value="${x.id}" ${String(x.id) === String(st.sub) ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>
+       <div><label>Status</label><select id="stf"><option value="">All</option><option value="on" ${st.status === 'on' ? 'selected' : ''}>Available</option><option value="off" ${st.status === 'off' ? 'selected' : ''}>Unavailable</option></select></div>
+       <div><label>Stock</label><select id="skf"><option value="">All</option><option value="tracked" ${st.stock === 'tracked' ? 'selected' : ''}>Stock tracked</option><option value="low" ${st.stock === 'low' ? 'selected' : ''}>Low / out of stock</option><option value="no" ${st.stock === 'no' ? 'selected' : ''}>Not tracked</option></select></div>
+       <div><label>Group by</label><select id="gf"><option value="cat" ${st.group === 'cat' ? 'selected' : ''}>Category (dropdown groups)</option><option value="sub" ${st.group === 'sub' ? 'selected' : ''}>Category › Sub-category</option><option value="" ${!st.group ? 'selected' : ''}>No grouping</option></select></div>
+       ${st.group ? '<div class="auto"><label>&nbsp;</label><button class="sec sm" data-a="allgroups">Open / close all</button></div>' : ''}</div>
+      ${canW && n ? `<div class="bulk"><b>${n} selected</b><details class="dd"><summary>Bulk actions ▾</summary><div class="ddm"><button data-a="b_on">✅ Make available</button><button data-a="b_off">⛔ Make unavailable</button><button data-a="b_move">📂 Move to category…</button><button data-a="b_pct">％ Change prices by %…</button><hr><button class="red" data-a="b_del">🗑 Delete selected</button></div></details><button class="link" data-a="b_clear">Clear selection</button></div>` : ''}
+      <div class="tbl vis"><table><tr>${canW ? `<th><input type="checkbox" data-a="pickall" ${rows.length && rows.every(r => st.sel.has(r.id)) ? 'checked' : ''}></th>` : ''}<th>Name</th><th>Category</th><th>Sub-category</th><th class="r">Price</th><th class="r">Cost</th><th>Sizes</th><th>Available</th>${canW ? '<th></th>' : ''}</tr>
+      ${body || `<tr><td class="empty" colspan="${cols}">No items found.</td></tr>`}</table></div></div>`;
+    const q = $('#q', el); q.oninput = () => { st.q = q.value; const p = q.value.length; draw(); const x = $('#q', el); x.focus(); x.setSelectionRange(p, p); };
+    $('#cf', el).onchange = e => { st.cat = e.target.value; st.sub = ''; draw(); };
+    $('#sf', el).onchange = e => { st.sub = e.target.value; draw(); };
+    $('#stf', el).onchange = e => { st.status = e.target.value; draw(); };
+    $('#skf', el).onchange = e => { st.stock = e.target.value; draw(); };
+    $('#gf', el).onchange = e => { st.group = e.target.value; draw(); };
   };
+  const refresh = async msg => { await loadLookups(); draw(); if (msg) toast(msg, 'ok'); };
+  const catPicker = (title, cb) => formModal(title, [{ k: 'category_id', label: 'Category', type: 'select', noblank: true, options: () => opts('categories') }, { k: 'subcategory_id', label: 'Sub-category (optional)', type: 'select', options: () => opts('subcategories') }], {}, async v => {
+    if (v.subcategory_id && L.byId.subcategories[v.subcategory_id].category_id !== v.category_id) throw new Error('That sub-category belongs to a different category');
+    await cb(v); closeModal(); });
+  const each = async (ids, fn) => { for (const id of ids) await fn(L.itemsById[id]); };
+  if (!window.__ddclose) { window.__ddclose = 1; document.addEventListener('click', ev => { if (!ev.target.closest('.dd')) $$('details.dd[open]').forEach(d => d.removeAttribute('open')); }); }
   el.onclick = safe(async e => {
-    const a = e.target.closest('[data-a]'); if (!a || a.tagName === 'INPUT') return;
-    if (a.dataset.a === 'add') itemForm(null, draw);
-    if (a.dataset.a === 'edit') itemForm(L.itemsById[a.dataset.id], draw);
-    if (a.dataset.a === 'del') { const i = L.itemsById[a.dataset.id]; if (await confirmBox(`Delete "${i.name}"? Past sales keep their records. (Tip: switch it off instead to just hide it.)`, 'Delete')) { await api('/items/' + i.id, 'DELETE'); await loadLookups(); draw(); toast('Deleted', 'ok'); } }
+    const pk = e.target.closest('[data-pick]');
+    if (pk) { +pk.dataset.pick && (pk.checked ? st.sel.add(+pk.dataset.pick) : st.sel.delete(+pk.dataset.pick)); return draw(); }
+    const gk = e.target.closest('tr[data-gk]'); if (gk) { const k = gk.dataset.gk; st.shut.has(k) ? st.shut.delete(k) : st.shut.add(k); return draw(); }
+    const a = e.target.closest('[data-a]'); if (!a || (a.tagName === 'INPUT' && a.dataset.a !== 'pickall')) return;
+    $$('details.dd[open]', el).forEach(d => d.removeAttribute('open'));
+    const act = a.dataset.a, it = a.dataset.id ? L.itemsById[a.dataset.id] : null, ids = [...st.sel];
+    if (act === 'add') itemForm(null, draw);
+    else if (act === 'edit') itemForm(it, draw);
+    else if (act === 'pickall') { const rows = filtered(); a.checked ? rows.forEach(r => st.sel.add(r.id)) : rows.forEach(r => st.sel.delete(r.id)); draw(); }
+    else if (act === 'allgroups') { const keys = [...el.querySelectorAll('tr[data-gk]')].map(x => x.dataset.gk); st.shut = st.shut.size ? new Set() : new Set(keys); draw(); }
+    else if (act === 'dup') { await api('/items', 'POST', itemBody(it, { name: it.name + ' (copy)', barcode: null, opening_stock: 0 })); await refresh('Duplicated. Edit the copy to rename it.'); }
+    else if (act === 'avail') { await api(`/items/${it.id}/active`, 'PATCH', { active: !it.active }); await refresh(it.active ? 'Marked unavailable' : 'Marked available'); }
+    else if (act === 'price') formModal('Price & cost · ' + it.name, [{ k: 'price', label: 'Selling price', type: 'number', step: 'any' }, { k: 'cost', label: 'Cost price', type: 'number', step: 'any' }], { price: it.price, cost: it.cost }, async v => { await api('/items/' + it.id, 'PUT', itemBody(it, { price: v.price, cost: v.cost ?? 0 })); closeModal(); await refresh('Saved'); });
+    else if (act === 'move') catPicker('Move ' + it.name, async v => { await api('/items/' + it.id, 'PUT', itemBody(it, { category_id: v.category_id, subcategory_id: v.subcategory_id })); await refresh('Moved'); });
+    else if (act === 'del') { if (await confirmBox(`Delete "${it.name}"? Past sales keep their records. (Tip: switch it off instead to just hide it.)`, 'Delete')) { await api('/items/' + it.id, 'DELETE'); st.sel.delete(it.id); await refresh('Deleted'); } }
+    else if (act === 'b_clear') { st.sel.clear(); draw(); }
+    else if (act === 'b_on' || act === 'b_off') { await each(ids, i => api(`/items/${i.id}/active`, 'PATCH', { active: act === 'b_on' })); await refresh(`${ids.length} items updated`); }
+    else if (act === 'b_move') catPicker(`Move ${ids.length} items`, async v => { await each(ids, i => api('/items/' + i.id, 'PUT', itemBody(i, { category_id: v.category_id, subcategory_id: v.subcategory_id }))); st.sel.clear(); await refresh(`${ids.length} items moved`); });
+    else if (act === 'b_pct') formModal(`Change prices of ${ids.length} items`, [{ k: 'pct', label: 'Percent change (e.g. 10 = 10% more, -5 = 5% less)', type: 'number', step: 'any' }], {}, async v => {
+      const p = +v.pct; if (!p || p < -90 || p > 500) throw new Error('Enter a percent like 10 or -5');
+      const r = x => Math.round(x * (1 + p / 100)); await each(ids, i => api('/items/' + i.id, 'PUT', itemBody(i, { price: r(i.price), sizes: i.sizes.map(s => ({ name: s.name, price: r(s.price) })) }))); closeModal(); st.sel.clear(); await refresh('Prices updated');
+    });
+    else if (act === 'b_del') { if (await confirmBox(`Delete ${ids.length} items? Past sales keep their records.`, 'Delete all')) { await each(ids, i => api('/items/' + i.id, 'DELETE')); st.sel.clear(); await refresh(`${ids.length} items deleted`); } }
   });
   el.onchange = safe(async e => {
     const a = e.target.closest('[data-a="tog"]'); if (!a) return;
