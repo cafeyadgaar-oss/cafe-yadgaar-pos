@@ -1,6 +1,6 @@
 {
   "name": "cafe-yadgaar-pos",
-  "version": "1.3.5",
+  "version": "1.3.7",
   "private": true,
   "description": "Cafe Yadgaar POS - local server with SQL (SQLite) database",
   "main": "server.js",

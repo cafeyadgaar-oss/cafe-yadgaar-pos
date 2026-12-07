@@ -191,6 +191,14 @@ tx(() => {
     note TEXT NOT NULL DEFAULT '', total REAL NOT NULL DEFAULT 0, user_id INTEGER)`);
   run(`CREATE TABLE IF NOT EXISTS purchase_items(id INTEGER PRIMARY KEY, purchase_id INTEGER NOT NULL REFERENCES purchases(id) ON DELETE CASCADE, item_id INTEGER NOT NULL REFERENCES items(id),
     qty REAL NOT NULL, unit_cost REAL NOT NULL)`);
+  if (!q1(`SELECT value FROM settings WHERE key='stock_units_seeded'`)) {   // added once; you can rename or delete them later
+    for (const u of ['Kg', 'Gram', 'Litre', 'ml', 'Dozen', 'Packet', 'Box', 'Bottle']) run('INSERT OR IGNORE INTO units(name) VALUES(?)', u);
+    run(`INSERT INTO settings(key,value) VALUES('stock_units_seeded','1')`);
+  }
+  if (!hasColumn('purchases', 'paid')) { run('ALTER TABLE purchases ADD COLUMN paid REAL NOT NULL DEFAULT 0'); run('UPDATE purchases SET paid=total'); }   // old purchases are treated as paid in full
+  if (!hasColumn('purchases', 'voided')) run('ALTER TABLE purchases ADD COLUMN voided INTEGER NOT NULL DEFAULT 0');
+  run(`CREATE TABLE IF NOT EXISTS supplier_payments(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, day TEXT NOT NULL, supplier_id INTEGER NOT NULL REFERENCES suppliers(id) ON DELETE CASCADE,
+    amount REAL NOT NULL CHECK(amount>0), method TEXT NOT NULL DEFAULT 'Cash', note TEXT NOT NULL DEFAULT '', user_id INTEGER)`);
   if (!q1(`SELECT value FROM settings WHERE key='expense_cats_seeded'`)) {
     for (const n of ['Rent', 'Salaries & Wages', 'Electricity', 'Gas', 'Water', 'Internet & Phone', 'Raw Material / Ingredients', 'Repairs & Maintenance', 'Transport', 'Marketing', 'Cleaning', 'Packaging', 'Taxes & Fees', 'Other'])
       run('INSERT OR IGNORE INTO expense_categories(name) VALUES(?)', n);
@@ -998,7 +1006,9 @@ on('POST', '/purchases', 'manager', ({ body, user }) => {
   }
   return tx(() => {
     const total = round2(lines.reduce((a, l) => a + l.qty * l.unit_cost, 0)), ts = Date.now();
-    const pid = run('INSERT INTO purchases(ts,day,supplier_id,ref,note,total,user_id) VALUES(?,?,?,?,?,?,?)', ts, day, body.supplier_id ? +body.supplier_id : null, String(body.ref || '').slice(0, 60), String(body.note || '').slice(0, 200), total, user.id).lastInsertRowid;
+    const paid = body.paid === undefined || body.paid === '' || body.paid === null ? total : round2(Math.min(Math.max(+body.paid || 0, 0), total));
+    if (!body.supplier_id && paid < total) bad('Choose a supplier to buy on credit (pay later)');
+    const pid = run('INSERT INTO purchases(ts,day,supplier_id,ref,note,total,paid,user_id) VALUES(?,?,?,?,?,?,?,?)', ts, day, body.supplier_id ? +body.supplier_id : null, String(body.ref || '').slice(0, 60), String(body.note || '').slice(0, 200), total, paid, user.id).lastInsertRowid;
     for (const l of lines) {
       run('INSERT INTO purchase_items(purchase_id,item_id,qty,unit_cost) VALUES(?,?,?,?)', pid, +l.item_id, +l.qty, +l.unit_cost);
       stockMove(+l.item_id, +l.qty, 'purchase', { ref: pid, note: 'Purchase #' + pid + (body.ref ? ' · ' + body.ref : ''), cost: +l.unit_cost, user: user.id });
@@ -1013,11 +1023,91 @@ on('GET', '/reports/stock', 'manager', ({ query }) => {
   const mv = q(`SELECT i.name AS k, m.type, ROUND(SUM(m.qty),3) AS qty, ROUND(SUM(m.qty*m.cost),2) AS val FROM stock_moves m JOIN items i ON i.id=m.item_id WHERE m.day BETWEEN ? AND ? GROUP BY i.id, m.type`, from, to);
   const byItem = {}; for (const r of mv) (byItem[r.k] ||= { k: r.k, sale: 0, purchase: 0, wastage: 0, other: 0 })[['sale', 'purchase', 'wastage'].includes(r.type) ? r.type : 'other'] += r.qty;
   const w = q1(`SELECT COALESCE(SUM(-qty*cost),0) AS c FROM stock_moves WHERE type='wastage' AND day BETWEEN ? AND ?`, from, to).c;
-  const bought = q1('SELECT COALESCE(SUM(total),0) AS t, COUNT(*) AS n FROM purchases WHERE day BETWEEN ? AND ?', from, to);
+  const bought = q1('SELECT COALESCE(SUM(total),0) AS t, COUNT(*) AS n FROM purchases WHERE voided=0 AND day BETWEEN ? AND ?', from, to);
   return {
     from, to, items, value: round2(items.reduce((a, r) => a + r.value, 0)), low: items.filter(i => i.stock_qty <= i.reorder_level),
     wastage_cost: round2(w), purchased: round2(bought.t), purchase_count: bought.n, movement: Object.values(byItem).sort((a, b) => a.k.localeCompare(b.k))
   };
+});
+
+
+/* ================================ INVENTORY (suppliers, dues, stock take, reports) ================================ */
+const supBal = id => round2(q1('SELECT COALESCE(SUM(total-paid),0) AS t FROM purchases WHERE voided=0 AND supplier_id=?', id).t - q1('SELECT COALESCE(SUM(amount),0) AS t FROM supplier_payments WHERE supplier_id=?', id).t);
+on('GET', '/inventory/suppliers', 'manager', () => q(`SELECT s.id, s.name, s.phone, s.address,
+  (SELECT COUNT(*) FROM purchases p WHERE p.supplier_id=s.id AND p.voided=0) AS bills,
+  (SELECT ROUND(COALESCE(SUM(total),0),2) FROM purchases p WHERE p.supplier_id=s.id AND p.voided=0) AS purchased,
+  (SELECT MAX(day) FROM purchases p WHERE p.supplier_id=s.id AND p.voided=0) AS last_day,
+  (SELECT COUNT(*) FROM items i WHERE i.supplier_id=s.id AND i.track_stock=1) AS items,
+  ROUND((SELECT COALESCE(SUM(total-paid),0) FROM purchases p WHERE p.supplier_id=s.id AND p.voided=0) - (SELECT COALESCE(SUM(amount),0) FROM supplier_payments x WHERE x.supplier_id=s.id),2) AS balance
+  FROM suppliers s ORDER BY s.name COLLATE NOCASE`));
+on('GET', '/inventory/suppliers/:id/ledger', 'manager', ({ params }) => {
+  const s = q1('SELECT * FROM suppliers WHERE id=?', +params.id); if (!s) bad('Supplier not found', 404);
+  const ev = [];
+  for (const p of q('SELECT * FROM purchases WHERE supplier_id=? AND voided=0', s.id)) {
+    ev.push({ ts: p.ts, day: p.day, kind: 'purchase', id: p.id, text: 'Purchase' + (p.ref ? ' · bill ' + p.ref : '') + ' #' + p.id, debit: p.total, credit: 0 });
+    if (p.paid > 0) ev.push({ ts: p.ts + 1, day: p.day, kind: 'paid', id: p.id, text: 'Paid at purchase #' + p.id, debit: 0, credit: p.paid });
+  }
+  for (const p of q('SELECT * FROM supplier_payments WHERE supplier_id=?', s.id)) ev.push({ ts: p.ts, day: p.day, kind: 'payment', id: p.id, text: 'Payment (' + p.method + ')' + (p.note ? ' · ' + p.note : ''), debit: 0, credit: p.amount });
+  ev.sort((a, b) => a.ts - b.ts); let bal = 0; for (const e of ev) { bal = round2(bal + e.debit - e.credit); e.balance = bal; }
+  return { supplier: s, balance: bal, rows: ev.reverse() };
+});
+on('POST', '/inventory/suppliers/:id/payment', 'manager', ({ params, body, user }) => {
+  if (!q1('SELECT id FROM suppliers WHERE id=?', +params.id)) bad('Supplier not found', 404);
+  const amt = round2(body.amount); if (!(amt > 0)) bad('Enter the amount paid');
+  if (!EXP_METHODS.includes(body.method || 'Cash')) bad('Choose how it was paid');
+  const day = DAY_RE.test(body.day || '') ? body.day : localDay(Date.now());
+  const id = run('INSERT INTO supplier_payments(ts,day,supplier_id,amount,method,note,user_id) VALUES(?,?,?,?,?,?,?)', Date.now(), day, +params.id, amt, body.method || 'Cash', String(body.note || '').slice(0, 200), user.id).lastInsertRowid;
+  return { id, balance: supBal(+params.id) };
+});
+on('DELETE', '/inventory/payments/:id', 'manager', ({ params }) => { run('DELETE FROM supplier_payments WHERE id=?', +params.id); return { ok: true }; });
+on('POST', '/inventory/purchases/:id/void', 'manager', ({ params, body, user }) => {
+  const p = q1('SELECT * FROM purchases WHERE id=?', +params.id); if (!p) bad('Purchase not found', 404);
+  if (p.voided) bad('Already cancelled', 409);
+  return tx(() => {
+    for (const l of q('SELECT * FROM purchase_items WHERE purchase_id=?', p.id)) stockMove(l.item_id, -l.qty, 'adjust', { ref: p.id, note: 'Purchase #' + p.id + ' cancelled' + (body.reason ? ' · ' + String(body.reason).slice(0, 80) : ''), user: user.id });
+    run('UPDATE purchases SET voided=1 WHERE id=?', p.id); return { ok: true };
+  });
+});
+on('POST', '/inventory/count', 'manager', ({ body, user }) => {
+  const counts = (body.counts || []).filter(c => c && c.qty !== '' && c.qty !== null && c.qty !== undefined);
+  if (!counts.length) bad('Enter at least one counted quantity');
+  return tx(() => {
+    let changed = 0, lossCost = 0;
+    for (const c of counts) {
+      const n = +c.qty; if (!(n >= 0)) bad('Quantities cannot be negative');
+      const it = q1('SELECT id, track_stock, stock_qty, cost FROM items WHERE id=?', +c.item_id); if (!it || !it.track_stock) continue;
+      const diff = round3(n - it.stock_qty); if (!diff) continue;
+      stockMove(it.id, diff, 'count', { note: String(body.note || 'Stock take').slice(0, 100), user: user.id }); changed++; lossCost += diff * it.cost;
+    }
+    return { changed, value_change: round2(lossCost) };
+  });
+});
+on('GET', '/inventory/overview', 'manager', () => {
+  const day = localDay(Date.now()), m1 = day.slice(0, 8) + '01';
+  const items = q(`SELECT i.id, i.name, i.stock_qty, i.reorder_level, i.cost, sp.name AS supplier_name, u.name AS unit_name FROM items i LEFT JOIN suppliers sp ON sp.id=i.supplier_id LEFT JOIN units u ON u.id=i.unit_id WHERE i.track_stock=1 ORDER BY i.name`);
+  const low = items.filter(i => i.stock_qty <= i.reorder_level), dues = q('SELECT id, name, phone FROM suppliers').map(s => ({ ...s, balance: supBal(s.id) })).filter(s => s.balance > 0.005).sort((a, b) => b.balance - a.balance);
+  return {
+    tracked: items.length, out: items.filter(i => i.stock_qty <= 0).length, low, value: round2(items.reduce((a, i) => a + i.stock_qty * i.cost, 0)),
+    payable: round2(dues.reduce((a, d) => a + d.balance, 0)), dues,
+    month_purchases: round2(q1('SELECT COALESCE(SUM(total),0) AS t FROM purchases WHERE voided=0 AND day>=?', m1).t),
+    month_wastage: round2(q1(`SELECT COALESCE(SUM(-qty*cost),0) AS t FROM stock_moves WHERE type='wastage' AND day>=?`, m1).t),
+    untracked: q1('SELECT COUNT(*) AS n FROM items WHERE track_stock=0 AND active=1').n,
+    recent: q(`SELECT m.ts, m.type, m.qty, m.note, i.name AS item_name FROM stock_moves m JOIN items i ON i.id=m.item_id ORDER BY m.id DESC LIMIT 8`)
+  };
+});
+on('GET', '/inventory/report', 'manager', ({ query }) => {
+  const { from, to } = range(query);
+  const val = q(`SELECT COALESCE(c.name,'(no category)') AS k, COUNT(*) AS n, ROUND(SUM(i.stock_qty*i.cost),2) AS v FROM items i LEFT JOIN categories c ON c.id=i.category_id WHERE i.track_stock=1 GROUP BY c.id ORDER BY v DESC`);
+  const mv = q(`SELECT i.id, i.name, COALESCE(SUM(CASE WHEN m.type='purchase' THEN m.qty END),0) AS bought, COALESCE(SUM(CASE WHEN m.type='sale' THEN -m.qty END),0) AS sold,
+    COALESCE(SUM(CASE WHEN m.type='return' THEN m.qty END),0) AS returned, COALESCE(SUM(CASE WHEN m.type='wastage' THEN -m.qty END),0) AS wasted,
+    COALESCE(SUM(CASE WHEN m.type IN('adjust','count','opening','void') THEN m.qty END),0) AS adjusted, i.stock_qty AS now, i.cost
+    FROM items i LEFT JOIN stock_moves m ON m.item_id=i.id AND m.day BETWEEN ? AND ? WHERE i.track_stock=1 GROUP BY i.id ORDER BY i.name COLLATE NOCASE`, from, to);
+  const bySup = q(`SELECT COALESCE(s.name,'(no supplier)') AS k, COUNT(*) AS n, ROUND(SUM(p.total),2) AS t, ROUND(SUM(p.paid),2) AS paid FROM purchases p LEFT JOIN suppliers s ON s.id=p.supplier_id WHERE p.voided=0 AND p.day BETWEEN ? AND ? GROUP BY p.supplier_id ORDER BY t DESC`, from, to);
+  const byItem = q(`SELECT i.name AS k, ROUND(SUM(pi.qty),3) AS qty, ROUND(SUM(pi.qty*pi.unit_cost),2) AS t, ROUND(SUM(pi.qty*pi.unit_cost)/SUM(pi.qty),2) AS avg FROM purchase_items pi JOIN purchases p ON p.id=pi.purchase_id JOIN items i ON i.id=pi.item_id WHERE p.voided=0 AND p.day BETWEEN ? AND ? GROUP BY i.id ORDER BY t DESC`, from, to);
+  const waste = q(`SELECT m.ts, i.name AS item_name, -m.qty AS qty, m.cost, ROUND(-m.qty*m.cost,2) AS loss, m.note, u.name AS user_name FROM stock_moves m JOIN items i ON i.id=m.item_id LEFT JOIN users u ON u.id=m.user_id WHERE m.type='wastage' AND m.day BETWEEN ? AND ? ORDER BY m.id DESC`, from, to);
+  const dead = q(`SELECT i.name, i.stock_qty, i.cost, ROUND(i.stock_qty*i.cost,2) AS value FROM items i WHERE i.track_stock=1 AND i.stock_qty>0 AND NOT EXISTS (SELECT 1 FROM stock_moves m WHERE m.item_id=i.id AND m.type='sale' AND m.day BETWEEN ? AND ?) ORDER BY value DESC`, from, to);
+  const low = q(`SELECT i.id, i.name, i.stock_qty, i.reorder_level, i.cost, COALESCE(sp.name,'(no supplier)') AS supplier_name, u.name AS unit_name FROM items i LEFT JOIN suppliers sp ON sp.id=i.supplier_id LEFT JOIN units u ON u.id=i.unit_id WHERE i.track_stock=1 AND i.stock_qty<=i.reorder_level ORDER BY sp.name, i.name`);
+  return { from, to, valuation: val, movement: mv, bySupplier: bySup, byItem, wastage: waste, wastage_cost: round2(waste.reduce((a, w) => a + w.loss, 0)), dead, low };
 });
 
 
@@ -1267,6 +1357,23 @@ on('POST', '/backup/copy-now', 'admin', async () => {
 });
 setInterval(() => { try { if (getSettings().update_repo && getSettings().update_auto_check === '1') checkUpdate().catch(() => { }); } catch { } }, 6 * 3600e3);
 
+on('POST', '/admin/clear-sales', 'admin', async ({ body, user }) => {
+  const u = q1('SELECT pass_hash FROM users WHERE id=?', user.id);
+  if (!checkPw(String(body.password || ''), u.pass_hash)) bad('Wrong password', 403);
+  if (body.confirm !== 'DELETE') bad('Type DELETE to confirm');
+  const f = path.join(DATA_DIR, 'backups', `before-clear-${Date.now()}.db`);
+  await backup(db, f); copyBackupOut(f);                                   // safety copy first: you can restore this file if you change your mind
+  const n = {};
+  tx(() => {
+    n.sales = q1('SELECT COUNT(*) AS n FROM sales').n;
+    run('DELETE FROM return_items'); run('DELETE FROM returns'); run('DELETE FROM sale_items'); run('DELETE FROM sales');
+    if (body.udhaar) { n.udhaar = q1('SELECT COUNT(*) AS n FROM udhaar_entries').n; run('DELETE FROM udhaar_entries'); }
+    if (body.expenses) { n.expenses = q1('SELECT COUNT(*) AS n FROM expenses').n; run('DELETE FROM expenses'); }
+    if (body.stock) { n.stock = q1('SELECT COUNT(*) AS n FROM stock_moves').n; run('DELETE FROM stock_moves'); run('DELETE FROM purchase_items'); run('DELETE FROM purchases'); run('DELETE FROM supplier_payments'); }
+    if (body.closings) run('DELETE FROM day_closings');
+  });
+  return { ok: true, deleted: n, backup: path.basename(f) };
+});
 on('GET', '/backup', 'admin', async () => {
   const f = path.join(DATA_DIR, 'backups', `manual-${Date.now()}.db`);
   await backup(db, f); copyBackupOut(f);
