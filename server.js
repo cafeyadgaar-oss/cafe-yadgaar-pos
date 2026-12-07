@@ -132,7 +132,8 @@ const DEFAULT_SETTINGS = {
   drawer_open: 'cash',           // never | cash | always
   auto_print: '0', print_kot: '0',
   update_repo: '', update_branch: 'main', update_auto_check: '1',
-  backup_copy_dir: ''            // e.g. a Google Drive for Desktop folder
+  backup_copy_dir: '',           // e.g. a Google Drive for Desktop folder
+  logo_ver: '0', receipt_logo: '0'
 };
 function getSettings() {
   const s = { ...DEFAULT_SETTINGS };
@@ -593,7 +594,7 @@ on('PUT', '/settings', 'admin', ({ body }) => {
   for (const k of Object.keys(DEFAULT_SETTINGS)) {
     if (body[k] === undefined) continue;
     let v = String(body[k]).trim();
-    const ENUM = { receipt_lang: ['en', 'ur', 'both'], print_mode: ['browser', 'raw'], printer_type: ['windows', 'network'], drawer_open: ['never', 'cash', 'always'], stock_block: ['0', '1'], auto_print: ['0', '1'], print_kot: ['0', '1'] };
+    const ENUM = { receipt_lang: ['en', 'ur', 'both'], print_mode: ['browser', 'raw'], printer_type: ['windows', 'network'], drawer_open: ['never', 'cash', 'always'], stock_block: ['0', '1'], auto_print: ['0', '1'], print_kot: ['0', '1'], receipt_logo: ['0', '1'] };
     if (ENUM[k] && !ENUM[k].includes(v)) bad('Invalid value for ' + k);
     if (k === 'update_repo' && v && !/^[\w.-]+\/[\w.-]+$/.test(v)) bad('GitHub repository must look like  username/repository');
     if (k === 'update_branch' && v && !/^[\w./-]+$/.test(v)) bad('Invalid branch name');
@@ -1220,6 +1221,19 @@ function copyBackupOut(file) {
   } catch (e) { lastCopy = { ok: false, ts: Date.now(), msg: e.message }; return lastCopy; }
 }
 const readJson = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
+on('POST', '/logo', 'admin', ({ body }) => {
+  const m = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(String(body.data || ''));
+  if (!m) bad('Choose a PNG, JPG or WebP image');
+  const buf = Buffer.from(m[2], 'base64'); if (buf.length > 700e3) bad('Image is too large. Use a smaller picture.');
+  fs.writeFileSync(path.join(DATA_DIR, 'custom-logo.bin'), buf); fs.writeFileSync(path.join(DATA_DIR, 'custom-logo.type'), m[1]);
+  run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'logo_ver', String(Date.now()));
+  return { ok: true, logo_ver: String(Date.now()) };
+});
+on('DELETE', '/logo', 'admin', () => {
+  fs.rmSync(path.join(DATA_DIR, 'custom-logo.bin'), { force: true }); fs.rmSync(path.join(DATA_DIR, 'custom-logo.type'), { force: true });
+  run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'logo_ver', String(Date.now()));
+  return { ok: true };
+});
 on('GET', '/update/status', 'admin', () => ({
   version: appVersion(), info: updateInfo, last: readJson(path.join(DATA_DIR, 'last-update.json')),
   error: (() => { try { return fs.readFileSync(path.join(DATA_DIR, 'last-update-error.txt'), 'utf8'); } catch { return null; } })(),
@@ -1294,6 +1308,12 @@ async function handleApi(req, res, url) {
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 function serveStatic(req, res, url) {
   let rel = decodeURIComponent(url.pathname);
+  if (rel === '/logo') {                                   // the cafe logo (custom upload, else the bundled one)
+    const cf = path.join(DATA_DIR, 'custom-logo.bin'), ct = path.join(DATA_DIR, 'custom-logo.type');
+    const custom = fs.existsSync(cf) && fs.existsSync(ct);
+    res.writeHead(200, { 'Content-Type': custom ? fs.readFileSync(ct, 'utf8') : 'image/jpeg', 'Cache-Control': 'no-cache' });
+    return fs.createReadStream(custom ? cf : path.join(PUBLIC_DIR, 'logo.jpg')).pipe(res);
+  }
   if (rel === '/') rel = '/index.html';
   const file = path.normalize(path.join(PUBLIC_DIR, rel));
   if (!file.startsWith(PUBLIC_DIR + path.sep) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end('Not found'); }
