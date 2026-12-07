@@ -1,0 +1,94 @@
+'use strict';
+/* ====================== Stock ====================== */
+const MOVE = { sale: 'Sold', void: 'Order voided', return: 'Returned to stock', purchase: 'Purchase', adjust: 'Added', wastage: 'Wastage', count: 'Stock count', opening: 'Opening stock' };
+const stockState = it => it.stock_qty <= 0 ? ['bad', 'Out of stock'] : it.stock_qty <= it.reorder_level ? ['warn', 'Low'] : ['ok', 'OK'];
+
+function stockActionModal(it, mode, after) {
+  const T = { count: ['Stock count', 'Count what is actually on the shelf. The system sets stock to this number.', 'Counted quantity'], wastage: ['Record wastage', 'Spoiled, spilled or expired stock. It is removed from stock and counted as a loss in Profit & Loss.', 'Quantity wasted'], add: ['Add stock', 'Use for stock you received without a purchase bill. For supplier deliveries use Purchases.', 'Quantity to add'] }[mode];
+  formModal(`${T[0]} · ${it.name}`, [{ k: 'qty', label: `${T[2]} (now ${it.stock_qty})`, type: 'number', step: 'any' }, { k: 'note', label: 'Note (optional)', ph: mode === 'wastage' ? 'e.g. milk expired' : '' }], {},
+    async v => { await api('/stock/adjust', 'POST', { item_id: it.id, mode, qty: v.qty, note: v.note }); closeModal(); toast('Stock updated', 'ok'); await loadLookups(); after(); });
+}
+async function stockHistoryModal(it) {
+  const rows = await api('/stock/moves?item_id=' + it.id);
+  const b = modal(`<h3>${esc(it.name)} · stock history <small class="mut">now ${it.stock_qty}</small></h3><div class="tbl" style="max-height:55vh"><table><tr><th>Date</th><th>What</th><th>Note</th><th class="r">Change</th><th class="r">Balance</th></tr>
+   ${rows.map(m => `<tr><td>${dt(m.ts)}</td><td>${esc(MOVE[m.type] || m.type)}</td><td>${esc(m.note)}</td><td class="r ${m.qty < 0 ? 'down' : 'up'}">${m.qty > 0 ? '+' : ''}${m.qty}</td><td class="r">${m.balance}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">No movements yet.</td></tr>'}</table></div><div class="mfoot"><button class="sec" data-a="x">Close</button></div>`, 'wide');
+  b.onclick = e => { if (e.target.closest('[data-a="x"]')) closeModal(); };
+}
+route('stock', 'Stock', 'cashier', async el => {
+  const st = { q: '', only: false };
+  const draw = safe(async () => {
+    const all = await api('/stock'), rows = all.filter(r => (!st.q || r.name.toLowerCase().includes(st.q.toLowerCase())) && (!st.only || r.stock_qty <= r.reorder_level));
+    const low = all.filter(r => r.stock_qty <= r.reorder_level).length, val = all.reduce((a, r) => a + r.value, 0), mgr = can('manager');
+    el.innerHTML = `<div class="stats"><div class="stat"><small>Items tracked</small><b>${all.length}</b></div><div class="stat"><small>Low / out of stock</small><b class="${low ? 'down' : ''}">${low}</b></div>${mgr ? `<div class="stat"><small>Stock value (at cost)</small><b>${fmt(val)}</b></div>` : ''}</div>
+    <div class="card"><div class="row"><div><label>Search item</label><input id="sq" value="${esc(st.q)}" placeholder="Item name…"></div><div class="auto"><label class="chk" style="margin:0 0 8px"><input type="checkbox" id="so" ${st.only ? 'checked' : ''}> Only low / out</label></div>
+     ${mgr ? '<div class="auto"><button data-a="buy">🛒 Receive purchase</button></div>' : ''}<div class="auto"><button class="sec" data-a="print">🖨 Print list</button></div></div>
+     ${all.length ? '' : '<p class="mut">No items are tracked yet. Open <a href="#/items">Catalog → Items</a>, edit an item and tick <b>Track stock for this item</b>.</p>'}
+     <div class="tbl" style="margin-top:8px"><table><tr><th>Item</th><th class="r">In stock</th><th class="r">Alert at</th><th>Status</th>${mgr ? '<th class="r">Cost</th><th class="r">Value</th>' : ''}<th></th></tr>
+     ${rows.map(r => { const [c, t] = stockState(r); return `<tr><td><b>${esc(r.name)}</b><br><small class="mut">${esc(r.category_name || '')}${r.unit_name ? ' · ' + esc(r.unit_name) : ''}</small></td><td class="r"><b>${r.stock_qty}</b></td><td class="r">${r.reorder_level}</td><td><span class="pill ${c}">${t}</span></td>${mgr ? `<td class="r">${fmt(r.cost)}</td><td class="r">${fmt(r.value)}</td>` : ''}
+      <td class="acts r">${mgr ? `<button class="sm sec" data-a="count" data-id="${r.id}">Count</button><button class="sm sec" data-a="add" data-id="${r.id}">+ Add</button><button class="sm bad" data-a="wastage" data-id="${r.id}">Wastage</button>` : ''}<button class="sm sec" data-a="hist" data-id="${r.id}">History</button></td></tr>`; }).join('') || '<tr><td colspan="7" class="empty">Nothing to show.</td></tr>'}</table></div></div>`;
+    const q = $('#sq', el); let t; q.oninput = () => { clearTimeout(t); t = setTimeout(async () => { st.q = q.value; const p = q.value.length; await draw(); const n = $('#sq', el); n.focus(); n.setSelectionRange(p, p); }, 250); };
+    $('#so', el).onchange = e => { st.only = e.target.checked; draw(); };
+    el.onclick = safe(async e => {
+      const a = e.target.closest('[data-a]'); if (!a || a.tagName === 'INPUT') return;
+      const it = all.find(r => r.id === +a.dataset.id);
+      if (['count', 'add', 'wastage'].includes(a.dataset.a)) stockActionModal(it, a.dataset.a, draw);
+      if (a.dataset.a === 'hist') await stockHistoryModal(it);
+      if (a.dataset.a === 'buy') purchaseModal(draw);
+      if (a.dataset.a === 'print') printHTML(`<div class="doc"><h2>${esc(L.settings.shop_name)} — Stock list</h2><p>${dt(Date.now())}</p><table><tr><th>Item</th><th class="r">In stock</th><th class="r">Alert at</th></tr>${all.map(r => `<tr><td>${esc(r.name)}</td><td class="r">${r.stock_qty}</td><td class="r">${r.reorder_level}</td></tr>`).join('')}</table></div>`);
+    });
+  });
+  await draw();
+});
+
+/* ====================== Purchases ====================== */
+function purchaseModal(after) {
+  const tracked = L.items.filter(i => i.track_stock);
+  if (!tracked.length) return toast('Tick "Track stock" on the items you buy first (Catalog → Items → Edit)', 'err');
+  let lines = [{ item_id: '', qty: '', unit_cost: '' }];
+  const b = modal('', 'wide');
+  const draw = () => {
+    const tot = lines.reduce((a, l) => a + (+l.qty || 0) * (+l.unit_cost || 0), 0);
+    b.innerHTML = `<h3>Receive purchase</h3>
+     <div class="row"><div><label>Supplier</label><select id="p_sup"><option value="">—</option>${opts('suppliers').map(o => `<option value="${o.v}" ${String(o.v) === String(b._sup || '') ? 'selected' : ''}>${esc(o.l)}</option>`).join('')}</select></div><div><label>Bill / invoice no.</label><input id="p_ref" value="${esc(b._ref || '')}"></div><div><label>Date</label><input id="p_day" type="date" value="${b._day || today()}"></div></div>
+     <div class="tbl" style="margin-top:8px"><table><tr><th>Item</th><th class="r" style="width:110px">Qty</th><th class="r" style="width:130px">Unit cost</th><th class="r">Line total</th><th></th></tr>
+     ${lines.map((l, i) => `<tr><td><select data-f="item_id" data-i="${i}"><option value="">Choose item…</option>${tracked.map(t => `<option value="${t.id}" ${+l.item_id === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></td>
+      <td><input data-f="qty" data-i="${i}" type="number" min="0" step="any" value="${esc(l.qty)}"></td><td><input data-f="unit_cost" data-i="${i}" type="number" min="0" step="any" value="${esc(l.unit_cost)}"></td>
+      <td class="r">${fmt((+l.qty || 0) * (+l.unit_cost || 0))}</td><td><button class="sm sec" data-rm="${i}">✕</button></td></tr>`).join('')}</table></div>
+     <button class="sm sec" data-a="addline" style="margin-top:8px">+ Add another item</button>
+     <label>Note</label><input id="p_note" value="${esc(b._note || '')}">
+     <p class="mut">Receiving adds to stock and updates each item's cost price (used for profit). Pay the supplier as usual and record it under Expenses if you want it in your cash reports.</p>
+     <div class="tot g"><span>Total</span><span>${fmt(tot)}</span></div>
+     <div class="mfoot"><button class="sec" data-a="x">Cancel</button><button class="ok" data-a="ok">Save &amp; add to stock</button></div>`;
+  };
+  const keep = () => { b._sup = $('#p_sup', b).value; b._ref = $('#p_ref', b).value; b._day = $('#p_day', b).value; b._note = $('#p_note', b).value; };
+  draw();
+  b.onchange = e => { const t = e.target; if (t.dataset.f) {
+    lines[+t.dataset.i][t.dataset.f] = t.value;
+    if (t.dataset.f === 'item_id' && t.value && !lines[+t.dataset.i].unit_cost) lines[+t.dataset.i].unit_cost = L.itemsById[t.value].cost || '';
+    keep(); draw(); } };
+  b.onclick = safe(async e => {
+    const a = e.target.closest('[data-a],[data-rm]'); if (!a) return;
+    if (a.dataset.rm !== undefined) { keep(); lines.splice(+a.dataset.rm, 1); if (!lines.length) lines.push({ item_id: '', qty: '', unit_cost: '' }); draw(); }
+    else if (a.dataset.a === 'addline') { keep(); lines.push({ item_id: '', qty: '', unit_cost: '' }); draw(); }
+    else if (a.dataset.a === 'x') closeModal();
+    else if (a.dataset.a === 'ok') {
+      keep();
+      const items = lines.filter(l => l.item_id && +l.qty > 0).map(l => ({ item_id: +l.item_id, qty: +l.qty, unit_cost: +l.unit_cost || 0 }));
+      await api('/purchases', 'POST', { supplier_id: b._sup || null, ref: b._ref, day: b._day, note: b._note, items });
+      closeModal(); toast('Purchase saved, stock updated', 'ok'); await loadLookups(); if (after) after();
+    }
+  });
+}
+route('purchases', 'Purchases', 'manager', async el => {
+  const st = { from: today().slice(0, 8) + '01', to: today() };
+  const draw = safe(async () => {
+    const rows = await api(`/purchases?from=${st.from}&to=${st.to}`), tot = rows.reduce((a, r) => a + r.total, 0);
+    el.innerHTML = `<div class="card"><div class="row"><div><label>From</label><input type="date" id="pf" value="${st.from}"></div><div><label>To</label><input type="date" id="pt" value="${st.to}"></div><div class="auto"><button data-a="buy">🛒 Receive purchase</button></div></div></div>
+    <div class="stats"><div class="stat"><small>Purchased in period</small><b>${fmt(tot)}</b><span class="d mut">${rows.length} purchases</span></div></div>
+    <div class="card"><div class="tbl"><table><tr><th>Date</th><th>Supplier</th><th>Bill no.</th><th>Items</th><th>By</th><th class="r">Total</th></tr>
+    ${rows.map(r => `<tr><td>${dt(r.ts)}</td><td>${esc(r.supplier_name || '')}</td><td>${esc(r.ref || '')}</td><td>${r.items.map(i => `${esc(i.name)} × ${i.qty} @ ${i.unit_cost}`).join('<br>')}</td><td>${esc(r.user_name || '')}</td><td class="r"><b>${fmt(r.total)}</b></td></tr>`).join('') || '<tr><td colspan="6" class="empty">No purchases in this period.</td></tr>'}</table></div></div>`;
+    $('#pf', el).onchange = e => { st.from = e.target.value; draw(); }; $('#pt', el).onchange = e => { st.to = e.target.value; draw(); };
+    el.onclick = e => { if (e.target.closest('[data-a=buy]')) purchaseModal(draw); };
+  });
+  await draw();
+});
