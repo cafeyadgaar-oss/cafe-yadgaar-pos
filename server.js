@@ -195,6 +195,10 @@ tx(() => {
     for (const u of ['Kg', 'Gram', 'Litre', 'ml', 'Dozen', 'Packet', 'Box', 'Bottle']) run('INSERT OR IGNORE INTO units(name) VALUES(?)', u);
     run(`INSERT INTO settings(key,value) VALUES('stock_units_seeded','1')`);
   }
+  if (!hasColumn('customers', 'sort')) {
+    run('ALTER TABLE customers ADD COLUMN sort INTEGER NOT NULL DEFAULT 1000000');   // new customers go to the end until you drag them somewhere
+    let n = 0; for (const r of q('SELECT id FROM customers ORDER BY name COLLATE NOCASE')) run('UPDATE customers SET sort=? WHERE id=?', ++n, r.id);
+  }
   if (!hasColumn('purchases', 'paid')) { run('ALTER TABLE purchases ADD COLUMN paid REAL NOT NULL DEFAULT 0'); run('UPDATE purchases SET paid=total'); }   // old purchases are treated as paid in full
   if (!hasColumn('purchases', 'voided')) run('ALTER TABLE purchases ADD COLUMN voided INTEGER NOT NULL DEFAULT 0');
   run(`CREATE TABLE IF NOT EXISTS supplier_payments(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, day TEXT NOT NULL, supplier_id INTEGER NOT NULL REFERENCES suppliers(id) ON DELETE CASCADE,
@@ -435,7 +439,7 @@ const CRUD = {
   riders: { cols: ['name', 'phone', 'active'], req: ['name'], write: 'manager', order: 'name' },
   'expense-categories': { table: 'expense_categories', cols: ['name', 'active'], req: ['name'], write: 'manager', order: 'name' },
   customers: {
-    cols: ['name', 'phone', 'address', 'area_id', 'category_id', 'tags', 'credit_limit'], req: ['name'], write: 'cashier', order: 'c.name',
+    cols: ['name', 'phone', 'address', 'area_id', 'category_id', 'tags', 'credit_limit'], req: ['name'], write: 'cashier', order: 'c.sort, c.name',
     select: `SELECT c.*, a.name AS area_name, cc.name AS category_name, a.delivery_charge, cc.discount_pct,
              (SELECT COALESCE(SUM(amount),0) FROM udhaar_entries u WHERE u.customer_id=c.id) AS balance FROM customers c
              LEFT JOIN areas a ON a.id=c.area_id LEFT JOIN customer_categories cc ON cc.id=c.category_id`
@@ -630,6 +634,7 @@ on('GET', '/items', 'cashier', () => listItems());
 /* drag & drop ordering: the client sends the full list of ids in the new order */
 const reorderIds = body => { const ids = (body.ids || []).map(Number); if (!ids.length || ids.some(n => !Number.isInteger(n))) bad('Nothing to reorder'); return ids; };
 on('POST', '/items/reorder', 'manager', ({ body }) => { const ids = reorderIds(body); tx(() => ids.forEach((id, i) => run('UPDATE items SET sort=? WHERE id=?', i + 1, id))); return { ok: true }; });
+on('POST', '/customers/reorder', 'cashier', ({ body }) => { const ids = reorderIds(body); tx(() => ids.forEach((id, i) => run('UPDATE customers SET sort=? WHERE id=?', i + 1, id))); return { ok: true }; });
 on('POST', '/categories/reorder', 'manager', ({ body }) => { const ids = reorderIds(body); tx(() => ids.forEach((id, i) => run('UPDATE categories SET sort=? WHERE id=?', i + 1, id))); return { ok: true }; });
 on('POST', '/items', 'manager', ({ body, user }) => saveItem(body, undefined, user.id));
 on('PUT', '/items/:id', 'manager', ({ body, params, user }) => saveItem(body, +params.id, user.id));
@@ -1001,7 +1006,6 @@ on('POST', '/purchases', 'manager', ({ body, user }) => {
   for (const l of lines) {
     const it = q1('SELECT name, track_stock FROM items WHERE id=?', +l.item_id);
     if (!it) bad('Item not found');
-    if (!it.track_stock) bad(`Turn on stock tracking for "${it.name}" first (Catalog → Items → Edit)`);
     if (!(+l.unit_cost >= 0)) bad('Enter the unit cost for ' + it.name);
   }
   return tx(() => {
@@ -1010,6 +1014,7 @@ on('POST', '/purchases', 'manager', ({ body, user }) => {
     if (!body.supplier_id && paid < total) bad('Choose a supplier to buy on credit (pay later)');
     const pid = run('INSERT INTO purchases(ts,day,supplier_id,ref,note,total,paid,user_id) VALUES(?,?,?,?,?,?,?,?)', ts, day, body.supplier_id ? +body.supplier_id : null, String(body.ref || '').slice(0, 60), String(body.note || '').slice(0, 200), total, paid, user.id).lastInsertRowid;
     for (const l of lines) {
+      run('UPDATE items SET track_stock=1 WHERE id=? AND track_stock=0', +l.item_id);   // buying an item starts tracking its stock
       run('INSERT INTO purchase_items(purchase_id,item_id,qty,unit_cost) VALUES(?,?,?,?)', pid, +l.item_id, +l.qty, +l.unit_cost);
       stockMove(+l.item_id, +l.qty, 'purchase', { ref: pid, note: 'Purchase #' + pid + (body.ref ? ' · ' + body.ref : ''), cost: +l.unit_cost, user: user.id });
       if (+l.unit_cost > 0) run('UPDATE items SET cost=? WHERE id=?', +l.unit_cost, +l.item_id);
