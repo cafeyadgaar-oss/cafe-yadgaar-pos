@@ -1239,7 +1239,7 @@ on('POST', '/print/test', 'manager', async ({ body }) => {
 
 /* ================================ UPDATES (GitHub) + BACKUP COPY (Google Drive folder) ================================ */
 const APP_DIR = __dirname, PREV_DIR = path.join(DATA_DIR, 'previous-version'), TMP_DIR = path.join(DATA_DIR, 'tmp');
-const GH_API = process.env.GITHUB_API || 'https://api.github.com';
+const GH_API = process.env.GITHUB_API || 'https://api.github.com', GH_RAW = process.env.GITHUB_RAW || 'https://raw.githubusercontent.com', GH_CODELOAD = process.env.GITHUB_CODELOAD || 'https://codeload.github.com';
 const appVersion = () => { try { return JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version; } catch { return '0.0.0'; } };
 const verCmp = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d > 0 ? 1 : -1; } return 0; };
 const secret = k => (q1('SELECT value FROM settings WHERE key=?', 'secret_' + k) || {}).value || '';
@@ -1257,6 +1257,10 @@ async function ghFetch(pathname, raw) {
   };
   let r = await go(tok);
   if (tok && (r.status === 401 || r.status === 403)) { const r2 = await go(''); if (r2.ok) r = r2; }   // a wrong saved token must not block a public repository
+  if (!r.ok && [401, 403, 429].includes(r.status)) {   // GitHub's API limits requests per internet connection; public files can still be downloaded directly
+    const ref = encodeURIComponent(S.update_branch || 'main'), alt = pathname.includes('/zipball/') ? `${GH_CODELOAD}/${S.update_repo}/zip/refs/heads/${ref}` : pathname.includes('/contents/package.json') ? `${GH_RAW}/${S.update_repo}/${ref}/package.json` : '';
+    if (alt) { try { const r3 = await fetch(alt, { headers: { 'User-Agent': 'CafeYadgaarPOS' }, redirect: 'follow', signal: AbortSignal.timeout(60000) }); if (r3.ok) r = r3; } catch { } }
+  }
   if (r.status === 404) throw new HttpError(502, 'GitHub cannot find that repository, branch or package.json. For a private repository, add an access token.');
   if (r.status === 401 || r.status === 403) throw new HttpError(502, 'GitHub refused access. If the repository is public, remove the saved token (Backup & Updates → Remove saved token). If it is private, the token needs read access to the repository contents. Too many checks in a short time can also cause this; wait an hour and try again.');
   if (!r.ok) throw new HttpError(502, 'GitHub error ' + r.status);
