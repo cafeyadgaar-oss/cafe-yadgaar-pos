@@ -447,6 +447,15 @@ function showLogin(msg) {
 const MANAGER_ONLY = ['categories', 'subcategories', 'modifiers', 'item-notes', 'brands', 'units', 'suppliers', 'promotions', 'unavailable', 'areas', 'customer-categories', 'waiters', 'tables', 'riders'];
 /* ---- left menu: drag & drop (or ▲▼ in arrange mode) to reorder sections and links; saved on this device ---- */
 let NAV_EDIT = false;
+const openKey = () => 'pos_navopen_' + (ME ? ME.id || ME.username : '');
+const navOpen = () => { try { return new Set(JSON.parse(localStorage.getItem(openKey())) || []); } catch { return new Set(); } };
+const navOpenSave = s => { try { localStorage.setItem(openKey(), JSON.stringify([...s])); } catch { } };
+const curKey = () => (location.hash.replace(/^#\//, '') || 'dashboard').split('?')[0];
+function navSync() {            // opening a page always opens its own section
+  const k = curKey(), g = NAV.find(([, items]) => items.some(i => i[0] === k)); const o = navOpen();
+  if (g && g[0] && !o.has(g[0])) { o.add(g[0]); navOpenSave(o); }
+  renderNav();
+}
 const navKey = () => 'pos_nav_' + (ME ? ME.id || ME.username : '');
 const navSaved = () => { try { return JSON.parse(localStorage.getItem(navKey())) || null; } catch { return null; } };
 const navSave = o => { try { o ? localStorage.setItem(navKey(), JSON.stringify(o)) : localStorage.removeItem(navKey()); } catch { } };
@@ -461,10 +470,11 @@ function navModel() {                                   // visible groups in the
 }
 function renderNav() {
   const model = navModel(), box = $('#navbox'); if (!box) return;
-  box.innerHTML = model.map(x => `<div class="navg ${NAV_EDIT ? 'edit' : ''}" data-g="${esc(x.g)}">${x.g ? `<div class="grp" ${x.g ? 'draggable="true"' : ''} data-grp="${esc(x.g)}"><span>${x.g}</span>${NAV_EDIT ? '<b class="mv"><i data-mg="-1">▲</i><i data-mg="1">▼</i></b>' : '<b class="grip">⋮⋮</b>'}</div>` : ''}
-    ${x.items.map(([k, ic, t]) => `<a href="#/${k}" data-k="${k}" ${x.g ? 'draggable="true"' : ''}><span>${ic}</span>${t}${NAV_EDIT && x.g ? '<b class="mv"><i data-mi="-1">▲</i><i data-mi="1">▼</i></b>' : ''}</a>`).join('')}</div>`).join('');
+  const open = navOpen();
+  box.innerHTML = model.map(x => { const isOpen = !x.g || NAV_EDIT || open.has(x.g); return `<div class="navg ${NAV_EDIT ? 'edit' : ''} ${isOpen ? 'open' : 'shut'}" data-g="${esc(x.g)}">${x.g ? `<div class="grp" ${x.g ? 'draggable="true"' : ''} data-grp="${esc(x.g)}"><span>${isOpen ? '▾' : '▸'} ${x.g}</span>${NAV_EDIT ? '<b class="mv"><i data-mg="-1">▲</i><i data-mg="1">▼</i></b>' : `<b class="grip">${x.items.length}</b>`}</div>` : ''}
+    ${!isOpen ? '' : x.items.map(([k, ic, t]) => `<a href="#/${k}" data-k="${k}" ${x.g ? 'draggable="true"' : ''}><span>${ic}</span>${t}${NAV_EDIT && x.g ? '<b class="mv"><i data-mi="-1">▲</i><i data-mi="1">▼</i></b>' : ''}</a>`).join('')}</div>`; }).join('');
   $('#navreset').style.display = navSaved() ? '' : 'none'; $('#navedit').textContent = NAV_EDIT ? '✔ Done' : '✎ Arrange menu';
-  const cur = (location.hash.replace(/^#\//, '') || 'dashboard').split('?')[0]; $$('#side a').forEach(a => a.classList.toggle('on', a.dataset.k === cur));
+  const cur = curKey(); $$('#side a').forEach(a => a.classList.toggle('on', a.dataset.k === cur));
 }
 function navCommit(model) {
   navSave({ groups: model.filter(x => x.g).map(x => x.g), items: Object.fromEntries(model.filter(x => x.g).map(x => [x.g, x.items.map(i => i[0])])) }); renderNav();
@@ -497,6 +507,8 @@ function navWire() {
   side.addEventListener('click', e => {
     if (e.target.id === 'navedit') { NAV_EDIT = !NAV_EDIT; return renderNav(); }
     if (e.target.id === 'navreset') { navSave(null); return renderNav(); }
+    const gh = e.target.closest('.grp[data-grp]');
+    if (gh && !NAV_EDIT && !e.target.closest('.mv')) { const o = navOpen(), g = gh.dataset.grp; o.has(g) ? o.delete(g) : o.add(g); navOpenSave(o); return renderNav(); }
     const mg = e.target.closest('[data-mg]'), mi = e.target.closest('[data-mi]');
     if (mg || mi) {
       e.preventDefault(); e.stopPropagation(); const model = navModel();
@@ -510,7 +522,7 @@ async function start() {
   await loadLookups();
   $('#root').innerHTML = `<div class="shell"><nav class="side" id="side"><div class="brand"><img class="lgo" src="/logo?v=${esc(L.settings.logo_ver)}" alt=""> <span id="shopname">${esc(L.settings.shop_name)}</span></div><div id="navbox"></div><div class="navtools"><button class="link" id="navedit">✎ Arrange menu</button><button class="link" id="navreset" style="display:none">Reset order</button></div></nav>
    <div class="main"><div class="bar"><button class="menu" id="mb">☰</button><h1 id="title"></h1><span class="mut">${esc(ME.name)} · ${ME.role}</span><button class="sec sm" id="lo">Log out</button></div><div class="page" id="page"></div></div></div>`;
-  renderNav(); navWire();
+  navSync(); navWire();
   $('#mb').onclick = () => $('#side').classList.toggle('open');
   $('#side').addEventListener('click', e => { if (e.target.closest('a') && !NAV_EDIT) $('#side').classList.remove('open'); });
   $('#lo').onclick = async () => { try { await api('/logout', 'POST'); } catch (e) { } TOKEN = ''; localStorage.removeItem('pos_token'); showLogin(); };
@@ -523,7 +535,7 @@ async function go() {
   let k = (location.hash.replace(/^#\//, '') || 'dashboard').split('?')[0];
   if (!ROUTES[k] || !can(ROUTES[k].role)) k = 'dashboard';
   CUR = k;
-  $$('#side a').forEach(a => a.classList.toggle('on', a.dataset.k === k));
+  navSync();
   $('#title').textContent = ROUTES[k].title; document.title = ROUTES[k].title + ' · ' + L.settings.shop_name;
   const page = $('#page'); page.innerHTML = '<p class="mut">Loading…</p>';
   try { await ROUTES[k].render(page); } catch (e) { if (e.message !== 'Session expired') page.innerHTML = `<div class="card"><b>Something went wrong:</b> ${esc(e.message)}</div>`; }

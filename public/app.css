@@ -150,3 +150,5 @@ table.pl tr.grand.loss td{background:#fde0e0}
 .side .navg a[draggable=true]{cursor:grab}.side .dragging{opacity:.35}
 .side .navg.over{outline:2px dashed #e8a15d;outline-offset:-2px}.side a.over{border-top:2px solid #e8a15d}
 .navtools{padding:12px 16px;display:flex;gap:14px;border-top:1px solid #ffffff18;margin-top:10px}.navtools .link{color:#e8c9a8;font-size:13px}
+.side .navg.shut .grp{opacity:.85}.side .grp span{flex:1}.side .grip{opacity:.6!important;font-size:11px;background:#ffffff1a;border-radius:99px;padding:1px 7px;letter-spacing:0}
+.side .grp{cursor:pointer}
