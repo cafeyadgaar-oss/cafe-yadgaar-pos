@@ -87,6 +87,34 @@ function drawPos(el) {
     const hit = L.items.find(i => i.barcode && i.barcode.toLowerCase() === q) || (visibleItems().length === 1 ? visibleItems()[0] : null);
     if (hit) { tapItem(hit.id); P.q = ''; ps.value = ''; renderTiles(); } else toast('No single match', 'err');
   };
+  /* drag & drop: drop an item on the order to add it; managers can also drag tiles and category buttons to re-arrange them */
+  let drag = null; const marks = () => $$('.dropbefore,.dropafter,.dropcart,.dragging', el).forEach(x => x.classList.remove('dropbefore', 'dropafter', 'dropcart', 'dragging'));
+  const side = (e, n) => { const b = n.getBoundingClientRect(); return e.clientX >= b.left + b.width / 2; };
+  el.ondragstart = e => {
+    const t = e.target.closest('.tile'), c = e.target.closest('#pcats [data-a=cat]');
+    if (t) drag = { t: 'item', id: +t.dataset.id, n: t }; else if (c && c.dataset.v !== 'all') drag = { t: 'cat', id: +c.dataset.v, n: c }; else return;
+    e.dataTransfer.effectAllowed = 'copyMove'; e.dataTransfer.setData('text/plain', 'x'); drag.n.classList.add('dragging');
+  };
+  el.ondragend = () => { drag = null; marks(); };
+  el.ondragover = e => {
+    if (!drag) return; const cart = e.target.closest('.cart'), t = e.target.closest('.tile'), c = e.target.closest('#pcats [data-a=cat]');
+    if (drag.t === 'item' && cart) { e.preventDefault(); marks(); cart.classList.add('dropcart'); }
+    else if (can('manager') && drag.t === 'item' && t && +t.dataset.id !== drag.id) { e.preventDefault(); marks(); t.classList.add(side(e, t) ? 'dropafter' : 'dropbefore'); }
+    else if (can('manager') && drag.t === 'cat' && c && c.dataset.v !== 'all' && +c.dataset.v !== drag.id) { e.preventDefault(); marks(); c.classList.add(side(e, c) ? 'dropafter' : 'dropbefore'); }
+  };
+  el.ondrop = safe(async e => {
+    if (!drag) return; e.preventDefault(); const d = drag; drag = null;
+    const cart = e.target.closest('.cart'), t = e.target.closest('.tile'), c = e.target.closest('#pcats [data-a=cat]'), after = t ? side(e, t) : c ? side(e, c) : false; marks();
+    if (d.t === 'item' && cart) return tapItem(d.id);
+    if (d.t === 'item' && t && can('manager')) {
+      const ids = L.items.map(i => i.id).filter(x => x !== d.id); ids.splice(ids.indexOf(+t.dataset.id) + (after ? 1 : 0), 0, d.id);
+      await api('/items/reorder', 'POST', { ids }); await loadLookups(); renderTiles(); toast('Item order saved', 'ok');
+    }
+    if (d.t === 'cat' && c && can('manager')) {
+      const ids = L.categories.map(x => x.id).filter(x => x !== d.id); ids.splice(ids.indexOf(+c.dataset.v) + (after ? 1 : 0), 0, d.id);
+      await api('/categories/reorder', 'POST', { ids }); await loadLookups(); renderCats(); toast('Category order saved', 'ok');
+    }
+  });
   el.onclick = safe(async e => {
     const a = e.target.closest('[data-a]'); if (!a) return;
     const d = a.dataset, i = +d.i;
@@ -126,13 +154,13 @@ function visibleItems() {
   return L.items.filter(i => (P.cat === 'all' || i.category_id === P.cat) && (P.sub === 'all' || i.subcategory_id === P.sub) && (!q || i.name.toLowerCase().includes(q) || (i.barcode || '').toLowerCase() === q));
 }
 function renderCats() {
-  $('#pcats').innerHTML = `<button class="${P.cat === 'all' ? 'on' : ''}" data-a="cat" data-v="all">All</button>` + L.categories.filter(c => c.active).map(c => `<button class="${P.cat === c.id ? 'on' : ''}" data-a="cat" data-v="${c.id}">${esc(c.name)}</button>`).join('');
+  $('#pcats').innerHTML = `<button class="${P.cat === 'all' ? 'on' : ''}" data-a="cat" data-v="all">All</button>` + L.categories.filter(c => c.active).map(c => `<button class="${P.cat === c.id ? 'on' : ''}" ${can('manager') ? 'draggable="true"' : ''} data-a="cat" data-v="${c.id}">${esc(c.name)}</button>`).join('');
   const subs = P.cat === 'all' ? [] : L.subcategories.filter(s => s.category_id === P.cat && s.active);
   $('#psubs').innerHTML = subs.length ? `<button class="${P.sub === 'all' ? 'on' : ''}" data-a="sub" data-v="all">All</button>` + subs.map(s => `<button class="${P.sub === s.id ? 'on' : ''}" data-a="sub" data-v="${s.id}">${esc(s.name)}</button>`).join('') : '';
 }
 function renderTiles() {
   const its = visibleItems();
-  $('#ptiles').innerHTML = its.map(i => `<button class="tile ${i.active ? '' : 'off'}" data-a="item" data-id="${i.id}"><b>${esc(i.name)}</b><span>${i.active ? (i.sizes.length ? 'from ' + fmt(Math.min(...i.sizes.map(s => s.price))) : fmt(i.price)) : 'Unavailable'}</span>${i.track_stock ? `<small class="stk ${i.stock_qty <= 0 ? 'out' : i.stock_qty <= i.reorder_level ? 'low' : ''}">${i.stock_qty <= 0 ? 'Out of stock' : i.stock_qty + ' left'}</small>` : ''}</button>`).join('') || '<p class="mut">No items.</p>';
+  $('#ptiles').innerHTML = its.map(i => `<button class="tile ${i.active ? '' : 'off'}" draggable="true" data-a="item" data-id="${i.id}" title="Drag onto the order to add it${can('manager') ? ', or drag to move it' : ''}"><b>${esc(i.name)}</b><span>${i.active ? (i.sizes.length ? 'from ' + fmt(Math.min(...i.sizes.map(s => s.price))) : fmt(i.price)) : 'Unavailable'}</span>${i.track_stock ? `<small class="stk ${i.stock_qty <= 0 ? 'out' : i.stock_qty <= i.reorder_level ? 'low' : ''}">${i.stock_qty <= 0 ? 'Out of stock' : i.stock_qty + ' left'}</small>` : ''}</button>`).join('') || '<p class="mut">No items.</p>';
 }
 function renderCartFields() {
   const tables = L.tables.filter(t => t.active), waiters = L.waiters.filter(w => w.active), riders = L.riders.filter(r => r.active);

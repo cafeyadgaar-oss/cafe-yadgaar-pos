@@ -113,11 +113,22 @@ function crudPage(cfg) {
         ${search ? `<div><input id="q" placeholder="Search…" value="${esc(search.q)}"></div>` : '<div></div>'}
         ${canW ? `<div class="auto"><button data-a="add">+ Add</button></div>` : ''}</div>
         ${cfg.hint ? `<p class="mut">${cfg.hint}</p>` : ''}
-        <div class="tbl"><table><tr>${cfg.cols.map(c => `<th class="${c.r ? 'r' : ''}">${esc(c.h)}</th>`).join('')}${canW || cfg.extra ? '<th></th>' : ''}</tr>
-        ${rows.map(r => `<tr>${cfg.cols.map(c => `<td class="${c.r ? 'r' : ''}">${c.f(r)}</td>`).join('')}${canW || cfg.extra ? `<td class="acts r">${(cfg.extra || []).map(x => `<button class="sm ${x.cls || 'sec'}" data-a="x_${x.key}" data-id="${r.id}">${x.label}</button>`).join('')}${canW ? `<button class="sm sec" data-a="edit" data-id="${r.id}">Edit</button><button class="sm bad" data-a="del" data-id="${r.id}">Delete</button>` : ''}</td>` : ''}</tr>`).join('') || `<tr><td class="empty" colspan="9">Nothing here yet.</td></tr>`}</table></div></div>`;
+        <div class="tbl"><table><tr>${cfg.reorder && canW ? '<th></th>' : ''}${cfg.cols.map(c => `<th class="${c.r ? 'r' : ''}">${esc(c.h)}</th>`).join('')}${canW || cfg.extra ? '<th></th>' : ''}</tr>
+        ${rows.map(r => `<tr ${cfg.reorder && canW && !(search && search.q) ? `draggable="true" data-rid="${r.id}"` : ''}>${cfg.reorder && canW ? `<td style="width:26px"><span class="grab" title="${search && search.q ? 'Clear the search to re-arrange' : 'Drag to re-arrange'}">⋮⋮</span></td>` : ''}${cfg.cols.map(c => `<td class="${c.r ? 'r' : ''}">${c.f(r)}</td>`).join('')}${canW || cfg.extra ? `<td class="acts r">${(cfg.extra || []).map(x => `<button class="sm ${x.cls || 'sec'}" data-a="x_${x.key}" data-id="${r.id}">${x.label}</button>`).join('')}${canW ? `<button class="sm sec" data-a="edit" data-id="${r.id}">Edit</button><button class="sm bad" data-a="del" data-id="${r.id}">Delete</button>` : ''}</td>` : ''}</tr>`).join('') || `<tr><td class="empty" colspan="9">Nothing here yet.</td></tr>`}</table></div></div>`;
       const q = $('#q', el);
       if (q) { let t; q.oninput = () => { clearTimeout(t); t = setTimeout(async () => { search.q = q.value; const pos = q.value.length; await draw(); const n = $('#q', el); n.focus(); n.setSelectionRange(pos, pos); }, 250); }; }
       const rowOf = id => rows.find(r => r.id === +id);
+      if (cfg.reorder && canW) {   // drag a row up or down; the order is saved and used everywhere
+        let dr = null; const clr = () => $$('.dropbefore,.dropafter,.dragging', el).forEach(x => x.classList.remove('dropbefore', 'dropafter', 'dragging'));
+        el.ondragstart = e => { const r = e.target.closest('tr[data-rid]'); if (!r) return; dr = +r.dataset.rid; r.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', 'x'); };
+        el.ondragend = () => { dr = null; clr(); };
+        el.ondragover = e => { const r = e.target.closest('tr[data-rid]'); if (dr === null || !r || +r.dataset.rid === dr) return; e.preventDefault(); clr(); const b = r.getBoundingClientRect(); r.classList.add(e.clientY < b.top + b.height / 2 ? 'dropbefore' : 'dropafter'); };
+        el.ondrop = safe(async e => {
+          const r = e.target.closest('tr[data-rid]'); if (dr === null || !r) return; e.preventDefault(); const b = r.getBoundingClientRect(), after = e.clientY >= b.top + b.height / 2, id = dr; dr = null; clr();
+          const ids = rows.map(x => x.id).filter(x => x !== id); ids.splice(ids.indexOf(+r.dataset.rid) + (after ? 1 : 0), 0, id);
+          await api(cfg.reorder, 'POST', { ids }); await loadLookups(); await draw(); toast('Order saved', 'ok');
+        });
+      }
       el.onclick = safe(async e => {
         const a = e.target.closest('[data-a]'); if (!a) return;
         const after = async () => { closeModal(); await loadLookups(); await draw(); toast('Saved', 'ok'); };
@@ -180,7 +191,7 @@ route('promotions', 'Promotions', 'cashier', crudPage({
   { k: 'start_date', label: 'Start date (optional)', type: 'date' }, { k: 'end_date', label: 'End date (optional)', type: 'date' }, activeField]
 }));
 route('customers', 'Customers', 'cashier', crudPage({
-  endpoint: 'customers', title: 'Customers', single: 'customer', search: true, write: 'cashier',
+  endpoint: 'customers', title: 'Customers', single: 'customer', search: true, write: 'cashier', reorder: '/customers/reorder',
   cols: [{ h: 'Name', f: r => esc(r.name) }, { h: 'Phone', f: r => esc(r.phone) }, { h: 'Address', f: r => esc(r.address) }, { h: 'Area', f: r => esc(r.area_name) }, { h: 'Category', f: r => esc(r.category_name) }, { h: 'Tags', f: r => esc(r.tags) }, { h: 'Udhaar', r: 1, f: r => r.balance > 0.005 ? `<b class="down">${fmt(r.balance)}</b>` : '' }, { h: 'Credit limit', r: 1, f: r => r.credit_limit ? fmt(r.credit_limit) : '' }],
   extra: [{ key: 'ledger', label: 'Ledger', cls: 'sec', run: (r, d) => statementModal(r.id, d) }],
   fields: () => customerFields()

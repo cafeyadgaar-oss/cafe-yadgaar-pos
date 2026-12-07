@@ -165,3 +165,9 @@ tr.grow td{background:var(--soft);cursor:pointer;padding:9px 10px}tr.picked td{b
 tr[draggable=true]{cursor:default}tr.dragging{opacity:.4}
 tr.dropbefore td{box-shadow:inset 0 3px 0 var(--pri)}tr.dropafter td{box-shadow:inset 0 -3px 0 var(--pri)}
 tr.dropgrp td{background:#ffe7c4!important;outline:2px dashed var(--pri);outline-offset:-2px}
+
+/* drag on the Sell screen */
+.tile.dragging,#pcats button.dragging{opacity:.4}
+.tile.dropbefore{box-shadow:-4px 0 0 var(--pri)}.tile.dropafter{box-shadow:4px 0 0 var(--pri)}
+#pcats button.dropbefore{box-shadow:-3px 0 0 var(--pri)}#pcats button.dropafter{box-shadow:3px 0 0 var(--pri)}
+.cart.dropcart{outline:3px dashed var(--pri);outline-offset:-3px;background:#fff3df}

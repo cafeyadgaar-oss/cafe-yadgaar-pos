@@ -42,8 +42,8 @@ route('stock', 'Stock', 'cashier', async el => {
 
 /* ====================== Purchases ====================== */
 function purchaseModal(after, supId) {
-  const tracked = L.items.filter(i => i.track_stock);
-  if (!tracked.length) return toast('Tick "Track stock" on the items you buy first (Catalog → Items → Edit)', 'err');
+  const tracked = [...L.items].sort((a, b) => a.name.localeCompare(b.name));   // every item can be bought; buying turns stock tracking on
+  if (!tracked.length) return toast('Add your items first (Catalog → Items)', 'err');
   let lines = [{ item_id: '', qty: '', unit_cost: '' }];
   const b = modal('', 'wide'); b._sup = supId || '';
   const draw = () => {
@@ -51,12 +51,12 @@ function purchaseModal(after, supId) {
     b.innerHTML = `<h3>Receive purchase</h3>
      <div class="row"><div><label>Supplier</label><select id="p_sup"><option value="">—</option>${opts('suppliers').map(o => `<option value="${o.v}" ${String(o.v) === String(b._sup || '') ? 'selected' : ''}>${esc(o.l)}</option>`).join('')}</select></div><div><label>Bill / invoice no.</label><input id="p_ref" value="${esc(b._ref || '')}"></div><div><label>Date</label><input id="p_day" type="date" value="${b._day || today()}"></div></div>
      <div class="tbl" style="margin-top:8px"><table><tr><th>Item</th><th class="r" style="width:110px">Qty</th><th class="r" style="width:130px">Unit cost</th><th class="r">Line total</th><th></th></tr>
-     ${lines.map((l, i) => `<tr><td><select data-f="item_id" data-i="${i}"><option value="">Choose item…</option>${tracked.map(t => `<option value="${t.id}" ${+l.item_id === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></td>
+     ${lines.map((l, i) => `<tr><td><select data-f="item_id" data-i="${i}"><option value="">Choose item…</option>${tracked.map(t => `<option value="${t.id}" ${+l.item_id === t.id ? 'selected' : ''}>${esc(t.name)}${t.track_stock ? '' : ' · not tracked yet'}</option>`).join('')}</select></td>
       <td><input data-f="qty" data-i="${i}" type="number" min="0" step="any" value="${esc(l.qty)}"></td><td><input data-f="unit_cost" data-i="${i}" type="number" min="0" step="any" value="${esc(l.unit_cost)}"></td>
       <td class="r" data-lt="${i}">${fmt((+l.qty || 0) * (+l.unit_cost || 0))}</td><td><button class="sm sec" data-rm="${i}">✕</button></td></tr>`).join('')}</table></div>
      <button class="sm sec" data-a="addline" style="margin-top:8px">+ Add another item</button>
      <div class="row"><div><label>Note</label><input id="p_note" value="${esc(b._note || '')}"></div><div><label>Paid now (leave empty = paid in full)</label><input id="p_paid" type="number" min="0" step="any" value="${esc(b._paid || '')}" placeholder="${tot}"></div></div>
-     <p class="mut">Receiving adds to stock and updates each item's cost price (used for profit). If you pay only part (or nothing), the rest is kept as <b>owed to the supplier</b> and shown under Suppliers. Pick a supplier for that.</p>
+     <p class="mut">Receiving adds to stock and updates each item's cost price (used for profit). Items not tracked yet start being tracked automatically. If you pay only part (or nothing), the rest is kept as <b>owed to the supplier</b> and shown under Suppliers. Pick a supplier for that.</p>
      <div class="tot g"><span>Total</span><span id="p_tot">${fmt(tot)}</span></div><div class="tot" id="p_owe" style="display:none"><span>Will be owed to supplier</span><span></span></div>
      <div class="mfoot"><button class="sec" data-a="x">Cancel</button><button class="ok" data-a="ok">Save &amp; add to stock</button></div>`;
     totals();
