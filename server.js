@@ -200,6 +200,16 @@ tx(() => {
     for (const u of ['Kg', 'Gram', 'Litre', 'ml', 'Dozen', 'Packet', 'Box', 'Bottle']) run('INSERT OR IGNORE INTO units(name) VALUES(?)', u);
     run(`INSERT INTO settings(key,value) VALUES('stock_units_seeded','1')`);
   }
+  if (!hasColumn('users', 'perms')) run('ALTER TABLE users ADD COLUMN perms TEXT');   // NULL = use the role's normal rights; otherwise a JSON list of allowed areas
+  run(`CREATE TABLE IF NOT EXISTS staff(id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT, job TEXT, pay_type TEXT NOT NULL DEFAULT 'monthly' CHECK(pay_type IN('monthly','daily')),
+    rate REAL NOT NULL DEFAULT 0, join_day TEXT, active INTEGER NOT NULL DEFAULT 1, note TEXT)`);
+  run(`CREATE TABLE IF NOT EXISTS staff_attendance(id INTEGER PRIMARY KEY, staff_id INTEGER NOT NULL REFERENCES staff(id) ON DELETE CASCADE, day TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN('present','absent','half','leave')), note TEXT, UNIQUE(staff_id,day))`);
+  run(`CREATE TABLE IF NOT EXISTS staff_payments(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, day TEXT NOT NULL, staff_id INTEGER NOT NULL REFERENCES staff(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN('salary','advance','bonus')), month TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0 CHECK(amount>=0), loan_deduct REAL NOT NULL DEFAULT 0 CHECK(loan_deduct>=0),
+    method TEXT NOT NULL DEFAULT 'Cash', note TEXT, expense_id INTEGER, user_id INTEGER)`);
+  run(`CREATE TABLE IF NOT EXISTS staff_loans(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, day TEXT NOT NULL, staff_id INTEGER NOT NULL REFERENCES staff(id) ON DELETE CASCADE,
+    amount REAL NOT NULL, payment_id INTEGER REFERENCES staff_payments(id) ON DELETE CASCADE, note TEXT, user_id INTEGER)`);
   if (!hasColumn('customers', 'sort')) {
     run('ALTER TABLE customers ADD COLUMN sort INTEGER NOT NULL DEFAULT 1000000');   // new customers go to the end until you drag them somewhere
     let n = 0; for (const r of q('SELECT id FROM customers ORDER BY name COLLATE NOCASE')) run('UPDATE customers SET sort=? WHERE id=?', ++n, r.id);
@@ -593,7 +603,7 @@ on('POST', '/login', null, ({ body, ip }) => {
   LOGIN_FAILS.delete(ip);
   const token = crypto.randomBytes(32).toString('hex');
   run('INSERT INTO sessions(token,user_id,expires) VALUES(?,?,?)', token, u.id, Date.now() + 12 * 3600e3);
-  return { token, user: { id: u.id, username: u.username, name: u.name, role: u.role } };
+  return { token, user: { id: u.id, username: u.username, name: u.name, role: u.role, perms: u.perms ? JSON.parse(u.perms) : null } };
 });
 on('POST', '/logout', 'cashier', ({ token }) => { run('DELETE FROM sessions WHERE token=?', token); return { ok: true }; });
 on('GET', '/me', 'cashier', ({ user }) => ({ user }));
@@ -648,7 +658,7 @@ on('PATCH', '/items/:id/active', 'manager', ({ body, params }) => {
 });
 on('DELETE', '/items/:id', 'manager', ({ params }) => { run('DELETE FROM items WHERE id=?', +params.id); return { ok: true }; });
 
-on('GET', '/users', 'admin', () => q('SELECT id,username,name,role,active FROM users ORDER BY id'));
+on('GET', '/users', 'admin', () => q('SELECT id,username,name,role,active,perms FROM users ORDER BY id').map(u => ({ ...u, perms: u.perms ? JSON.parse(u.perms) : null })));
 on('POST', '/users', 'admin', ({ body }) => {
   const un = String(body.username || '').trim().toLowerCase();
   if (!/^[a-z0-9._-]{3,30}$/.test(un)) bad('Username: 3-30 letters, numbers, . _ -');
@@ -1127,6 +1137,121 @@ on('GET', '/inventory/report', 'manager', ({ query }) => {
 });
 
 
+/* ================================ ACCESS RIGHTS ================================ */
+const MODS = ['sell', 'void', 'customers', 'udhaar', 'expenses', 'catalog', 'stock', 'reports', 'attendance', 'staff'];
+function modOf(m, p) {   // which "area" a request belongs to (null = open to every logged-in user, or decided by role)
+  const w = m !== 'GET';
+  if (p.startsWith('/staff/attendance')) return 'attendance';
+  if (p.startsWith('/staff')) return 'staff';
+  if (/^\/sales\/\d+\/void$/.test(p) || p.startsWith('/returns')) return 'void';
+  if (/^\/(sales|kds|sale-items|print)(\/|$)/.test(p)) return 'sell';
+  if (/^\/(inventory|purchases|stock)(\/|$)/.test(p) || p === '/reports/stock') return 'stock';
+  if (p.startsWith('/udhaar') || p === '/reports/udhaar') return 'udhaar';
+  if (p.startsWith('/expenses') || p === '/reports/expenses') return 'expenses';
+  if (p.startsWith('/reports') || p.startsWith('/closings')) return 'reports';
+  if (w && /^\/customers(\/|$)/.test(p)) return 'customers';
+  if (w && /^\/(items|categories|subcategories|brands|units|modifiers|item-notes|promotions|unavailable|waiters|tables|riders|suppliers|areas|customer-categories)(\/|$)/.test(p)) return 'catalog';
+  return null;
+}
+on('POST', '/users/:id/perms', 'admin', ({ body, params, user }) => {
+  const id = +params.id, u = q1('SELECT * FROM users WHERE id=?', id); if (!u) bad('User not found', 404);
+  if (u.role === 'admin') bad('Admins always have full access');
+  const perms = body.perms === null ? null : (Array.isArray(body.perms) ? body.perms.filter(x => MODS.includes(x)) : bad('Invalid rights'));
+  run('UPDATE users SET perms=? WHERE id=?', perms === null ? null : JSON.stringify([...new Set(perms)]), id); run('DELETE FROM sessions WHERE user_id=?', id);   // they log in again with the new rights
+  return { ok: true };
+});
+
+/* ================================ STAFF: salary, wages, loans, attendance ================================ */
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const monthOf = v => MONTH_RE.test(v || '') ? v : localDay(Date.now()).slice(0, 7);
+const daysIn = m => new Date(+m.slice(0, 4), +m.slice(5), 0).getDate();
+const staffLoan = id => round2(q1('SELECT COALESCE(SUM(amount),0) AS t FROM staff_loans WHERE staff_id=?', id).t);
+on('GET', '/staff', 'admin', () => q('SELECT * FROM staff ORDER BY active DESC, name COLLATE NOCASE').map(s => ({ ...s, loan: staffLoan(s.id) })));
+const staffFields = b => {
+  if (!String(b.name || '').trim()) bad('Enter the staff name');
+  if (!['monthly', 'daily'].includes(b.pay_type)) bad('Choose monthly salary or daily wage');
+  const rate = round2(b.rate); if (!(rate >= 0)) bad('Enter the salary or daily wage');
+  if (b.join_day && !DAY_RE.test(b.join_day)) bad('Invalid joining date');
+  return [String(b.name).trim().slice(0, 80), String(b.phone || '').slice(0, 30), String(b.job || '').slice(0, 60), b.pay_type, rate, b.join_day || null, b.active === false || b.active === 0 ? 0 : 1, String(b.note || '').slice(0, 200)];
+};
+on('POST', '/staff', 'admin', ({ body }) => ({ id: run('INSERT INTO staff(name,phone,job,pay_type,rate,join_day,active,note) VALUES(?,?,?,?,?,?,?,?)', ...staffFields(body)).lastInsertRowid }));
+on('PUT', '/staff/:id', 'admin', ({ body, params }) => { if (!q1('SELECT id FROM staff WHERE id=?', +params.id)) bad('Staff member not found', 404); run('UPDATE staff SET name=?,phone=?,job=?,pay_type=?,rate=?,join_day=?,active=?,note=? WHERE id=?', ...staffFields(body), +params.id); return { ok: true }; });
+on('DELETE', '/staff/:id', 'admin', ({ params }) => {
+  const id = +params.id;
+  if (q1('SELECT 1 AS x FROM staff_payments WHERE staff_id=? UNION SELECT 1 FROM staff_loans WHERE staff_id=? UNION SELECT 1 FROM staff_attendance WHERE staff_id=?', id, id, id)) bad('This person has attendance or payment records. Mark them inactive instead of deleting.', 409);
+  run('DELETE FROM staff WHERE id=?', id); return { ok: true };
+});
+on('GET', '/staff/attendance', 'manager', ({ query }) => {
+  const day = DAY_RE.test(query.day || '') ? query.day : localDay(Date.now());
+  return { day, rows: q(`SELECT s.id, s.name, s.job, s.pay_type, a.status, a.note FROM staff s LEFT JOIN staff_attendance a ON a.staff_id=s.id AND a.day=? WHERE s.active=1 ORDER BY s.name COLLATE NOCASE`, day) };
+});
+on('POST', '/staff/attendance', 'manager', ({ body }) => {
+  if (!DAY_RE.test(body.day || '')) bad('Choose the date');
+  return tx(() => {
+    for (const m of body.marks || []) {
+      if (!q1('SELECT id FROM staff WHERE id=?', +m.staff_id)) continue;
+      if (!m.status) { run('DELETE FROM staff_attendance WHERE staff_id=? AND day=?', +m.staff_id, body.day); continue; }
+      if (!['present', 'absent', 'half', 'leave'].includes(m.status)) bad('Invalid attendance status');
+      run('INSERT INTO staff_attendance(staff_id,day,status,note) VALUES(?,?,?,?) ON CONFLICT(staff_id,day) DO UPDATE SET status=excluded.status, note=excluded.note', +m.staff_id, body.day, m.status, String(m.note || '').slice(0, 100));
+    }
+    return { ok: true };
+  });
+});
+on('GET', '/staff/attendance/month', 'manager', ({ query }) => {
+  const month = monthOf(query.month), n = daysIn(month);
+  const staff = q('SELECT id, name, job, pay_type FROM staff WHERE active=1 ORDER BY name COLLATE NOCASE');
+  const all = q(`SELECT staff_id, day, status FROM staff_attendance WHERE day LIKE ?`, month + '-%'), g = {};
+  for (const a of all) (g[a.staff_id] ||= {})[a.day] = a.status;
+  return { month, days: n, staff: staff.map(s => { const m = g[s.id] || {}, v = Object.values(m); return { ...s, marks: m, present: v.filter(x => x === 'present').length, absent: v.filter(x => x === 'absent').length, half: v.filter(x => x === 'half').length, leave: v.filter(x => x === 'leave').length }; }) };
+});
+function payrollRow(s, month) {
+  const n = daysIn(month), at = q(`SELECT status, COUNT(*) AS c FROM staff_attendance WHERE staff_id=? AND day LIKE ? GROUP BY status`, s.id, month + '-%'), c = Object.fromEntries(at.map(x => [x.status, x.c]));
+  const present = c.present || 0, absent = c.absent || 0, half = c.half || 0, leave = c.leave || 0, marked = present + absent + half + leave;
+  const earned = s.pay_type === 'daily' ? round2(s.rate * (present + 0.5 * half)) : round2(Math.max(0, s.rate - (s.rate / n) * (absent + 0.5 * half)));
+  const pay = q(`SELECT kind, COALESCE(SUM(amount),0) AS a, COALESCE(SUM(loan_deduct),0) AS d FROM staff_payments WHERE staff_id=? AND month=? GROUP BY kind`, s.id, month), P = Object.fromEntries(pay.map(x => [x.kind, x]));
+  const advances = round2((P.advance || {}).a || 0), bonus = round2((P.bonus || {}).a || 0);
+  return { id: s.id, name: s.name, job: s.job, pay_type: s.pay_type, rate: s.rate, days: n, present, absent, half, leave, unmarked: n - marked, earned, advances, paid_salary: round2(((P.salary || {}).a || 0) + ((P.salary || {}).d || 0)), bonus, loan: staffLoan(s.id), due: 0 };
+}
+on('GET', '/staff/payroll', 'admin', ({ query }) => {
+  const month = monthOf(query.month); const rows = q('SELECT * FROM staff WHERE active=1 ORDER BY name COLLATE NOCASE').map(s => payrollRow(s, month));
+  for (const r of rows) r.due = round2(r.earned - r.advances - r.paid_salary);
+  return { month, rows, totals: { earned: round2(rows.reduce((a, r) => a + r.earned, 0)), due: round2(rows.reduce((a, r) => a + Math.max(r.due, 0), 0)), loans: round2(rows.reduce((a, r) => a + r.loan, 0)) } };
+});
+const staffCat = () => { const c = q1(`SELECT id FROM expense_categories WHERE name='Staff Salary'`); return c ? c.id : run(`INSERT INTO expense_categories(name) VALUES('Staff Salary')`).lastInsertRowid; };
+on('POST', '/staff/payments', 'admin', ({ body, user }) => {
+  const s = q1('SELECT * FROM staff WHERE id=?', +body.staff_id); if (!s) bad('Choose the staff member');
+  if (!['salary', 'advance', 'bonus'].includes(body.kind)) bad('Invalid payment type');
+  const amount = round2(body.amount || 0), ded = round2(body.loan_deduct || 0), day = DAY_RE.test(body.day || '') ? body.day : localDay(Date.now()), month = body.kind === 'advance' || !MONTH_RE.test(body.month || '') ? day.slice(0, 7) : body.month;
+  if (!(amount >= 0) || !(ded >= 0) || amount + ded <= 0) bad('Enter the amount');
+  if (body.kind !== 'salary' && ded) bad('Loan deduction is only for salary payments');
+  if (ded > staffLoan(s.id) + 0.001) bad(`This person's loan balance is only ${staffLoan(s.id)}`);
+  if (!EXP_METHODS.includes(body.method || 'Cash')) bad('Choose how it was paid');
+  return tx(() => {
+    const label = { salary: s.pay_type === 'daily' ? 'Wages' : 'Salary', advance: 'Advance', bonus: 'Bonus' }[body.kind];
+    const eid = amount > 0 ? run('INSERT INTO expenses(ts,day,category_id,amount,method,payee,note,user_id) VALUES(?,?,?,?,?,?,?,?)', Date.now(), day, staffCat(), amount, body.method || 'Cash', s.name, `${label} ${month}${body.note ? ' · ' + String(body.note).slice(0, 80) : ''}`, user.id).lastInsertRowid : null;
+    const id = run('INSERT INTO staff_payments(ts,day,staff_id,kind,month,amount,loan_deduct,method,note,expense_id,user_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)', Date.now(), day, s.id, body.kind, month, amount, ded, body.method || 'Cash', String(body.note || '').slice(0, 100), eid, user.id).lastInsertRowid;
+    if (ded > 0) run('INSERT INTO staff_loans(ts,day,staff_id,amount,payment_id,note,user_id) VALUES(?,?,?,?,?,?,?)', Date.now(), day, s.id, -ded, id, `Deducted from ${month} salary`, user.id);
+    return { id };
+  });
+});
+on('DELETE', '/staff/payments/:id', 'admin', ({ params }) => { const p = q1('SELECT * FROM staff_payments WHERE id=?', +params.id); if (!p) bad('Not found', 404); tx(() => { if (p.expense_id) run('DELETE FROM expenses WHERE id=?', p.expense_id); run('DELETE FROM staff_payments WHERE id=?', p.id); }); return { ok: true }; });
+on('GET', '/staff/payments', 'admin', ({ query }) => {
+  const { from, to } = range(query), a = [from, to]; let w = 'p.day BETWEEN ? AND ?'; if (+query.staff_id) { w += ' AND p.staff_id=?'; a.push(+query.staff_id); }
+  return q(`SELECT p.*, s.name AS staff_name, u.name AS user_name FROM staff_payments p JOIN staff s ON s.id=p.staff_id LEFT JOIN users u ON u.id=p.user_id WHERE ${w} ORDER BY p.day DESC, p.id DESC`, ...a);
+});
+on('GET', '/staff/loans', 'admin', () => q('SELECT id, name, job, active FROM staff ORDER BY active DESC, name COLLATE NOCASE').map(s => ({ ...s, loan: staffLoan(s.id) })));
+on('GET', '/staff/:id/loans', 'admin', ({ params }) => { const s = q1('SELECT * FROM staff WHERE id=?', +params.id); if (!s) bad('Not found', 404); return { staff: s, balance: staffLoan(s.id), rows: q('SELECT * FROM staff_loans WHERE staff_id=? ORDER BY ts DESC, id DESC', s.id) }; });
+on('POST', '/staff/:id/loan', 'admin', ({ params, body, user }) => {
+  const s = q1('SELECT * FROM staff WHERE id=?', +params.id); if (!s) bad('Not found', 404);
+  const amt = round2(body.amount); if (!(amt > 0)) bad('Enter the amount'); if (!['loan', 'repay'].includes(body.kind)) bad('Invalid type');
+  if (body.kind === 'repay' && amt > staffLoan(s.id) + 0.001) bad(`The loan balance is only ${staffLoan(s.id)}`);
+  const day = DAY_RE.test(body.day || '') ? body.day : localDay(Date.now());
+  run('INSERT INTO staff_loans(ts,day,staff_id,amount,note,user_id) VALUES(?,?,?,?,?,?)', Date.now(), day, s.id, body.kind === 'loan' ? amt : -amt, String(body.note || (body.kind === 'loan' ? 'Loan given' : 'Repayment')).slice(0, 100), user.id);
+  return { balance: staffLoan(s.id) };
+});
+on('DELETE', '/staff/loans/:id', 'admin', ({ params }) => { const l = q1('SELECT * FROM staff_loans WHERE id=?', +params.id); if (!l) bad('Not found', 404); if (l.payment_id) bad('This repayment came from a salary payment. Delete that payment instead.', 409); run('DELETE FROM staff_loans WHERE id=?', l.id); return { ok: true }; });
+
+
 /* ================================ PRINTING (ESC/POS) ================================ */
 const PS_RAW = `param([string]$Printer,[string]$File)
 Add-Type -TypeDefinition @"
@@ -1428,7 +1553,8 @@ function authenticate(req) {
   const h = req.headers.authorization || '';
   const token = h.startsWith('Bearer ') ? h.slice(7) : '';
   if (!token) return null;
-  const row = q1(`SELECT u.id,u.username,u.name,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>? AND u.active=1`, token, Date.now());
+  const row = q1(`SELECT u.id,u.username,u.name,u.role,u.perms FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>? AND u.active=1`, token, Date.now());
+  if (row) { try { row.perms = row.perms ? JSON.parse(row.perms) : null; } catch { row.perms = null; } }
   return row ? { user: row, token } : null;
 }
 function readRaw(req, max) {
@@ -1458,7 +1584,9 @@ async function handleApi(req, res, url) {
   if (route.role) {
     auth = authenticate(req);
     if (!auth) bad('Please log in', 401);
-    if (RANK[auth.user.role] < RANK[route.role]) bad('You do not have permission to do that', 403);
+    const pr = auth.user.perms, mod = pr && auth.user.role !== 'admin' ? modOf(req.method, p) : null;
+    if (mod) { if (!pr.includes(mod)) bad('You do not have permission to do that', 403); }   // custom access rights decide for this area
+    else if (RANK[auth.user.role] < RANK[route.role]) bad('You do not have permission to do that', 403);
   }
   let raw = null;
   if (p === '/admin/restore') raw = await readRaw(req, 300e6);
