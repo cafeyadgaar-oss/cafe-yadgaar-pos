@@ -178,6 +178,10 @@ tx(() => {
     run('ALTER TABLE items ADD COLUMN stock_qty REAL NOT NULL DEFAULT 0');
     run('ALTER TABLE items ADD COLUMN reorder_level REAL NOT NULL DEFAULT 0');
   }
+  if (!hasColumn('items', 'sort')) {
+    run('ALTER TABLE items ADD COLUMN sort INTEGER NOT NULL DEFAULT 0');
+    let n = 0; for (const r of q('SELECT id FROM items ORDER BY name COLLATE NOCASE')) run('UPDATE items SET sort=? WHERE id=?', ++n, r.id);
+  }
   if (!hasColumn('items', 'name_ur')) run(`ALTER TABLE items ADD COLUMN name_ur TEXT NOT NULL DEFAULT ''`);
   if (!hasColumn('sale_items', 'name_ur')) run(`ALTER TABLE sale_items ADD COLUMN name_ur TEXT NOT NULL DEFAULT ''`);
   run(`CREATE TABLE IF NOT EXISTS stock_moves(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, day TEXT NOT NULL, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
@@ -470,7 +474,7 @@ function crudSave(name, cfg, body, id, user) {
 function listItems() {
   const items = q(`SELECT i.*, c.name AS category_name, s.name AS subcategory_name, b.name AS brand_name, u.name AS unit_name, sp.name AS supplier_name
     FROM items i LEFT JOIN categories c ON c.id=i.category_id LEFT JOIN subcategories s ON s.id=i.subcategory_id
-    LEFT JOIN brands b ON b.id=i.brand_id LEFT JOIN units u ON u.id=i.unit_id LEFT JOIN suppliers sp ON sp.id=i.supplier_id ORDER BY i.name`);
+    LEFT JOIN brands b ON b.id=i.brand_id LEFT JOIN units u ON u.id=i.unit_id LEFT JOIN suppliers sp ON sp.id=i.supplier_id ORDER BY i.sort, i.name`);
   const sizes = q('SELECT * FROM item_sizes ORDER BY price');
   const mods = q('SELECT * FROM item_modifiers');
   const bySize = {}, byMod = {};
@@ -498,7 +502,7 @@ function saveItem(body, id, uid) {
         body.name.trim(), ...f, price, +body.cost || 0, clean(body.barcode), clean(body.note), body.active === false || body.active === 0 ? 0 : 1, String(body.name_ur || '').trim(), body.track_stock ? 1 : 0, Math.max(0, +body.reorder_level || 0), id);
       run('DELETE FROM item_sizes WHERE item_id=?', id); run('DELETE FROM item_modifiers WHERE item_id=?', id);
     } else {
-      id = run('INSERT INTO items(name,category_id,subcategory_id,brand_id,unit_id,supplier_id,price,cost,barcode,note,active,created,name_ur,track_stock,reorder_level) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      id = run('INSERT INTO items(name,category_id,subcategory_id,brand_id,unit_id,supplier_id,price,cost,barcode,note,active,created,name_ur,track_stock,reorder_level,sort) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(sort),0)+1 FROM items))',
         body.name.trim(), ...f, price, +body.cost || 0, clean(body.barcode), clean(body.note), body.active === false || body.active === 0 ? 0 : 1, Date.now(), String(body.name_ur || '').trim(), body.track_stock ? 1 : 0, Math.max(0, +body.reorder_level || 0)).lastInsertRowid;
       if (body.track_stock && +body.opening_stock > 0) stockMove(id, +body.opening_stock, 'opening', { note: 'Opening stock', user: uid });
     }
@@ -615,6 +619,10 @@ for (const [name, cfg] of Object.entries(CRUD)) {
 }
 
 on('GET', '/items', 'cashier', () => listItems());
+/* drag & drop ordering: the client sends the full list of ids in the new order */
+const reorderIds = body => { const ids = (body.ids || []).map(Number); if (!ids.length || ids.some(n => !Number.isInteger(n))) bad('Nothing to reorder'); return ids; };
+on('POST', '/items/reorder', 'manager', ({ body }) => { const ids = reorderIds(body); tx(() => ids.forEach((id, i) => run('UPDATE items SET sort=? WHERE id=?', i + 1, id))); return { ok: true }; });
+on('POST', '/categories/reorder', 'manager', ({ body }) => { const ids = reorderIds(body); tx(() => ids.forEach((id, i) => run('UPDATE categories SET sort=? WHERE id=?', i + 1, id))); return { ok: true }; });
 on('POST', '/items', 'manager', ({ body, user }) => saveItem(body, undefined, user.id));
 on('PUT', '/items/:id', 'manager', ({ body, params, user }) => saveItem(body, +params.id, user.id));
 on('PATCH', '/items/:id/active', 'manager', ({ body, params }) => {
