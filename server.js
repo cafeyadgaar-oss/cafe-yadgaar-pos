@@ -1247,15 +1247,18 @@ let updateInfo = null;   // result of the last check
 async function ghFetch(pathname, raw) {
   const S = getSettings(), tok = secret('update_token');
   if (!S.update_repo) bad('Enter the GitHub repository first (Backup & Updates)');
-  let r;
-  try {
-    r = await fetch(GH_API + pathname.replace('{repo}', S.update_repo).replace('{ref}', encodeURIComponent(S.update_branch || 'main')), {
-      headers: { 'User-Agent': 'CafeYadgaarPOS', Accept: raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json', ...(tok ? { Authorization: 'Bearer ' + tok } : {}) },
-      redirect: 'follow', signal: AbortSignal.timeout(60000)
-    });
-  } catch (e) { throw new HttpError(502, 'Cannot reach GitHub. Check the internet connection on this computer.'); }
+  const go = async t => {
+    try {
+      return await fetch(GH_API + pathname.replace('{repo}', S.update_repo).replace('{ref}', encodeURIComponent(S.update_branch || 'main')), {
+        headers: { 'User-Agent': 'CafeYadgaarPOS', Accept: raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json', ...(t ? { Authorization: 'Bearer ' + t } : {}) },
+        redirect: 'follow', signal: AbortSignal.timeout(60000)
+      });
+    } catch (e) { throw new HttpError(502, 'Cannot reach GitHub. Check the internet connection on this computer.'); }
+  };
+  let r = await go(tok);
+  if (tok && (r.status === 401 || r.status === 403)) { const r2 = await go(''); if (r2.ok) r = r2; }   // a wrong saved token must not block a public repository
   if (r.status === 404) throw new HttpError(502, 'GitHub cannot find that repository, branch or package.json. For a private repository, add an access token.');
-  if (r.status === 401 || r.status === 403) throw new HttpError(502, 'GitHub refused access. Check the access token (it needs read access to the repository contents).');
+  if (r.status === 401 || r.status === 403) throw new HttpError(502, 'GitHub refused access. If the repository is public, remove the saved token (Backup & Updates → Remove saved token). If it is private, the token needs read access to the repository contents. Too many checks in a short time can also cause this; wait an hour and try again.');
   if (!r.ok) throw new HttpError(502, 'GitHub error ' + r.status);
   return r;
 }
