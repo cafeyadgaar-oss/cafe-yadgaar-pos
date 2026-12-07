@@ -344,15 +344,25 @@ route('history', 'Sale History', 'cashier', async el => {
     const p = new URLSearchParams(Object.entries(st).filter(([, v]) => v)).toString();
     const rows = await api('/sales?' + p);
     const paid = rows.filter(r => r.status === 'paid');
-    $('#hres', el).innerHTML = `<p class="mut">${rows.length} orders · paid total <b>${fmt(paid.reduce((a, r) => a + r.total, 0))}</b></p><div class="tbl"><table><tr><th>#</th><th>Time</th><th>Type</th><th>Customer</th><th>Cashier</th><th>Payment</th><th>Status</th><th class="r">Total</th><th></th></tr>
+    $('#hres', el).innerHTML = `<p class="mut">${rows.length}${rows.length >= 300 ? '+ (latest 300 shown, narrow the dates)' : ''} orders · paid total <b>${fmt(paid.reduce((a, r) => a + r.total, 0))}</b> · <button class="sm sec" data-csv="1">⬇ Export CSV</button></p><div class="tbl"><table><tr><th>#</th><th>Time</th><th>Type</th><th>Customer</th><th>Cashier</th><th>Payment</th><th>Status</th><th class="r">Total</th><th></th></tr>
     ${rows.map(r => `<tr><td>${pad4(r.no)}</td><td>${dt(r.ts)}</td><td>${TYPE[r.type]}${r.table_name ? ' · T' + esc(r.table_name) : ''}</td><td>${esc(r.customer_name)}</td><td>${esc(r.user_name)}</td><td>${esc(r.method || '')}</td><td>${statusPill(r.status)}</td><td class="r">${fmt(r.total)}</td><td class="acts r"><button class="sm sec" data-id="${r.id}">View</button></td></tr>`).join('') || '<tr><td class="empty" colspan="9">No orders.</td></tr>'}</table></div>`;
   });
   el.innerHTML = `<div class="card"><div class="row"><div><label>From</label><input type="date" id="hf" value="${st.from}"></div><div><label>To</label><input type="date" id="ht" value="${st.to}"></div>
+   <div class="auto" style="align-self:end"><button class="sec sm" data-q="0,0">Today</button> <button class="sec sm" data-q="-1,-1">Yesterday</button> <button class="sec sm" data-q="-6,0">7 days</button> <button class="sec sm" data-q="m">This month</button> <button class="sec sm" data-q="all">All time</button></div>
    <div><label>Status</label><select id="hs"><option value="">All</option><option value="paid">Paid</option><option value="open">Open</option><option value="void">Void</option></select></div><div><label>Search # / customer / note</label><input id="hq"></div></div><div id="hres"></div></div>`;
   const bind = (id, k) => $('#' + id, el).onchange = e => { st[k] = e.target.value; draw(); };
   bind('hf', 'from'); bind('ht', 'to'); bind('hs', 'status');
   let t; $('#hq', el).oninput = e => { clearTimeout(t); t = setTimeout(() => { st.q = e.target.value; draw(); }, 250); };
-  el.onclick = safe(async e => { const b = e.target.closest('[data-id]'); if (b) await saleModal(+b.dataset.id, draw); });
+  el.onclick = safe(async e => {
+    const qk = e.target.closest('[data-q]');
+    if (qk) {
+      const v = qk.dataset.q, off = n => { const d = new Date(); d.setDate(d.getDate() + n); return d.toLocaleDateString('en-CA'); };
+      if (v === 'all') { st.from = '2000-01-01'; st.to = today(); } else if (v === 'm') { st.from = today().slice(0, 8) + '01'; st.to = today(); } else { const [a, b] = v.split(',').map(Number); st.from = off(a); st.to = off(b); }
+      $('#hf', el).value = st.from; $('#ht', el).value = st.to; return draw();
+    }
+    if (e.target.closest('[data-csv]')) { const rows = await api('/sales?' + new URLSearchParams(Object.entries(st).filter(([, v]) => v)).toString() + '&limit=1000'); return csvDownload(`sales_${st.from}_${st.to}.csv`, ['No', 'Date', 'Type', 'Customer', 'Cashier', 'Payment', 'Status', 'Total'], rows.map(r => [r.no, dt(r.ts), TYPE[r.type], r.customer_name || '', r.user_name || '', r.method || '', r.status, r.total])); }
+    const b = e.target.closest('[data-id]'); if (b) await saleModal(+b.dataset.id, draw);
+  });
   draw();
 });
 async function saleModal(id, refresh) {

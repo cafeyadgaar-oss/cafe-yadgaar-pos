@@ -139,8 +139,8 @@ const NAV = [
   ['', [['dashboard', '📊', 'Dashboard']]],
   ['Sales', [['sell', '🧾', 'Sell'], ['history', '📜', 'Sale History'], ['orders', '🍽️', 'Open Orders'], ['kds', '👨‍🍳', 'Kitchen (KDS)']]],
   ['Transactions', [['return', '↩️', 'Sale Return'], ['returns', '🗂️', 'Return History']]],
-  ['Catalog', [['categories', '🗃️', 'Categories'], ['subcategories', '🧩', 'Sub-Categories'], ['items', '☕', 'Items'], ['modifiers', '➕', 'Modifiers'], ['item-notes', '📝', 'Item Notes'], ['brands', '🏷️', 'Brands'], ['units', '⚖️', 'Units'], ['suppliers', '🚚', 'Suppliers'], ['promotions', '🎁', 'Promotions'], ['unavailable', '⛔', 'Item Availability'], ['pricecheck', '🔎', 'Price Checker'], ['pricelist', '💲', 'Price List']]],
-  ['Stock', [['stock', '📦', 'Stock'], ['purchases', '🛒', 'Purchases']]],
+  ['Catalog', [['categories', '🗃️', 'Categories'], ['subcategories', '🧩', 'Sub-Categories'], ['items', '☕', 'Items'], ['modifiers', '➕', 'Modifiers'], ['item-notes', '📝', 'Item Notes'], ['brands', '🏷️', 'Brands'], ['units', '⚖️', 'Units'], ['promotions', '🎁', 'Promotions'], ['unavailable', '⛔', 'Item Availability'], ['pricecheck', '🔎', 'Price Checker'], ['pricelist', '💲', 'Price List']]],
+  ['Inventory', [['inv-home', '📊', 'Inventory Overview'], ['stock', '📦', 'Stock'], ['stocktake', '📋', 'Stock Take (count)'], ['purchases', '🛒', 'Purchases'], ['suppliers', '🚚', 'Suppliers'], ['movements', '🔄', 'Stock Movements'], ['inv-reports', '📑', 'Inventory Reports']]],
   ['Customers', [['customers', '👥', 'Customers'], ['areas', '📍', 'Areas'], ['customer-categories', '🏅', 'Customer Categories']]],
   ['Udhaar & Expenses', [['udhaar', '🧾', 'Udhaar (Credit)'], ['expenses', '💸', 'Expenses'], ['expense-categories', '🏷️', 'Expense Categories']]],
   ['Reports', [['reports', '📈', 'Sales Reports'], ['pnl', '💰', 'Profit & Loss'], ['cashflow', '🏦', 'Cash Flow'], ['closing', '🔒', 'Day Closing'], ['stock-report', '📦', 'Stock Report'], ['expense-report', '📉', 'Expense Report'], ['udhaar-report', '📒', 'Udhaar Report']]],
@@ -165,11 +165,6 @@ route('subcategories', 'Sub-Categories', 'cashier', crudPage({
   endpoint: 'subcategories', title: 'Sub-Categories', single: 'sub-category',
   cols: [{ h: 'Category', f: r => esc(nameOf('categories', r.category_id)) }, { h: 'Sub-category', f: r => esc(r.name) }, { h: 'Items', f: r => L.items.filter(i => i.subcategory_id === r.id).length }, { h: 'Status', f: r => yes(r.active) }],
   fields: () => [{ k: 'category_id', label: 'Category', type: 'select', noblank: true, options: () => opts('categories') }, { k: 'name', label: 'Sub-category name' }, activeField]
-}));
-route('suppliers', 'Suppliers', 'cashier', crudPage({
-  endpoint: 'suppliers', title: 'Suppliers', single: 'supplier',
-  cols: [{ h: 'Name', f: r => esc(r.name) }, { h: 'Phone', f: r => esc(r.phone) }, { h: 'Address', f: r => esc(r.address) }],
-  fields: () => [{ k: 'name', label: 'Name' }, { k: 'phone', label: 'Phone' }, { k: 'address', label: 'Address' }]
 }));
 route('modifiers', 'Item Modifiers', 'cashier', crudPage({
   endpoint: 'modifiers', title: 'Item Modifiers (add-ons)', single: 'modifier', hint: 'Add-ons like "Extra shot". Attach them to items from the Items page.',
@@ -487,6 +482,13 @@ route('backup', 'Backup & Updates', 'admin', async el => {
      <p class="mut">Install <b>Google Drive for desktop</b> on this computer and sign in. Then type the path of a folder inside it (for example <code>G:\My Drive\CafeYadgaar-Backups</code>). Every daily and manual backup is copied there automatically (the newest 30 are kept). Create the folder first.</p>
      <div class="row"><div><label>Backup copy folder</label><input id="b_dir" value="${esc(S.backup_copy_dir)}" placeholder="G:\\My Drive\\CafeYadgaar-Backups"></div><div class="auto"><button data-a="savedir">Save</button></div><div class="auto"><button class="sec" data-a="copynow">Back up &amp; copy now</button></div></div>
      ${u.copy ? `<p class="${u.copy.ok ? 'up' : 'down'}">${u.copy.ok ? '✔' : '✖'} ${esc(u.copy.msg)} <small class="mut">(${ago(u.copy.ts)})</small></p>` : ''}</div>
+    <div class="card" style="max-width:760px;border:1px solid var(--bad)"><h2>Delete sales data</h2>
+     <p>Removes <b>all orders, sale items and returns</b> (for example the practice sales you made while testing) and restarts order numbers from 1. Items, categories, customers, users and settings are <b>not</b> touched. A backup is saved automatically first.</p>
+     <label class="chk"><input type="checkbox" id="x_ud"> Also delete Udhaar (credit) records, and so reset every customer's balance to 0</label>
+     <label class="chk"><input type="checkbox" id="x_ex"> Also delete Expenses</label>
+     <label class="chk"><input type="checkbox" id="x_st"> Also delete stock history, purchases and supplier payments (stock quantities stay as they are)</label>
+     <label class="chk"><input type="checkbox" id="x_cl"> Also delete day-closing records</label>
+     <button class="bad" data-a="clearsales" style="margin-top:8px">🗑 Delete sales data…</button></div>
     <div class="card" style="max-width:760px"><h2>Software updates (GitHub)</h2>
      <p>This POS is version <b>${esc(u.version)}</b>. ${info ? (info.available ? `<span class="pill warn">Version ${esc(info.latest)} is available</span>` : '<span class="pill ok">You have the latest version</span>') + ` <small class="mut">checked ${ago(info.checked)}</small>` : ''}</p>
      ${u.last ? `<p class="mut">Last change: ${u.last.rollback ? 'rolled back' : 'updated'} ${esc(u.last.from)} → ${esc(u.last.to)} (${ago(u.last.ts)})</p>` : ''}
@@ -516,6 +518,17 @@ route('backup', 'Backup & Updates', 'admin', async el => {
       const r = await fetch('/api/backup', { headers: { Authorization: 'Bearer ' + TOKEN } });
       if (!r.ok) throw new Error('Backup failed');
       const x = document.createElement('a'); x.href = URL.createObjectURL(await r.blob()); x.download = `cafe-yadgaar-${today()}.db`; x.click(); toast('Backup downloaded', 'ok'); setTimeout(draw, 500);
+    }
+    if (k === 'clearsales') {
+      const opt = { udhaar: $('#x_ud', el).checked, expenses: $('#x_ex', el).checked, stock: $('#x_st', el).checked, closings: $('#x_cl', el).checked };
+      const b = modal(`<h3 style="color:var(--bad)">Delete all sales data?</h3><p>This removes every order and return${opt.udhaar ? ', all Udhaar records' : ''}${opt.expenses ? ', all expenses' : ''}${opt.stock ? ', all stock history and purchases' : ''}${opt.closings ? ', all day closings' : ''}. A backup is saved first, but the POS cannot undo it by itself.</p>
+        <label>Your password</label><input id="cs_pw" type="password" autocomplete="current-password"><label>Type DELETE to confirm</label><input id="cs_cf" autocomplete="off">
+        <div class="mfoot"><button class="sec" data-r="0">Cancel</button><button class="bad" data-r="1">Delete everything</button></div>`);
+      b.onclick = safe(async ev => {
+        const r = ev.target.closest('[data-r]'); if (!r) return; if (r.dataset.r === '0') return closeModal();
+        const res = await api('/admin/clear-sales', 'POST', { ...opt, password: $('#cs_pw', b).value, confirm: $('#cs_cf', b).value.trim() });
+        closeModal(); await loadLookups(); toast(`Deleted ${res.deleted.sales} orders. Backup saved: ${res.backup}`, 'ok');
+      });
     }
     if (k === 'savedir') { await api('/settings', 'PUT', { backup_copy_dir: $('#b_dir', el).value.trim() }); toast('Saved', 'ok'); draw(); }
     if (k === 'copynow') { await api('/settings', 'PUT', { backup_copy_dir: $('#b_dir', el).value.trim() }); const r = await api('/backup/copy-now', 'POST'); toast('Backup copied', 'ok'); draw(); }
