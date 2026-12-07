@@ -445,17 +445,74 @@ function showLogin(msg) {
   });
 }
 const MANAGER_ONLY = ['categories', 'subcategories', 'modifiers', 'item-notes', 'brands', 'units', 'suppliers', 'promotions', 'unavailable', 'areas', 'customer-categories', 'waiters', 'tables', 'riders'];
+/* ---- left menu: drag & drop (or ▲▼ in arrange mode) to reorder sections and links; saved on this device ---- */
+let NAV_EDIT = false;
+const navKey = () => 'pos_nav_' + (ME ? ME.id || ME.username : '');
+const navSaved = () => { try { return JSON.parse(localStorage.getItem(navKey())) || null; } catch { return null; } };
+const navSave = o => { try { o ? localStorage.setItem(navKey(), JSON.stringify(o)) : localStorage.removeItem(navKey()); } catch { } };
+function navModel() {                                   // visible groups in the saved order
+  const sv = navSaved() || { groups: [], items: {} };
+  const groups = NAV.map(([g, items]) => ({ g, items: items.filter(([k]) => ROUTES[k] && can(ROUTES[k].role)) })).filter(x => x.items.length);
+  const rank = (arr, key, i) => { const p = arr.indexOf(key); return p < 0 ? 1e6 + i : p; };
+  const top = groups.filter(x => !x.g), rest = groups.filter(x => x.g);
+  rest.sort((a, b) => rank(sv.groups, a.g, rest.indexOf(a)) - rank(sv.groups, b.g, rest.indexOf(b)));
+  for (const x of rest) { const o = sv.items[x.g] || []; x.items = x.items.map((it, i) => [it, i]).sort((a, b) => rank(o, a[0][0], a[1]) - rank(o, b[0][0], b[1])).map(z => z[0]); }
+  return [...top, ...rest];
+}
+function renderNav() {
+  const model = navModel(), box = $('#navbox'); if (!box) return;
+  box.innerHTML = model.map(x => `<div class="navg ${NAV_EDIT ? 'edit' : ''}" data-g="${esc(x.g)}">${x.g ? `<div class="grp" ${x.g ? 'draggable="true"' : ''} data-grp="${esc(x.g)}"><span>${x.g}</span>${NAV_EDIT ? '<b class="mv"><i data-mg="-1">▲</i><i data-mg="1">▼</i></b>' : '<b class="grip">⋮⋮</b>'}</div>` : ''}
+    ${x.items.map(([k, ic, t]) => `<a href="#/${k}" data-k="${k}" ${x.g ? 'draggable="true"' : ''}><span>${ic}</span>${t}${NAV_EDIT && x.g ? '<b class="mv"><i data-mi="-1">▲</i><i data-mi="1">▼</i></b>' : ''}</a>`).join('')}</div>`).join('');
+  $('#navreset').style.display = navSaved() ? '' : 'none'; $('#navedit').textContent = NAV_EDIT ? '✔ Done' : '✎ Arrange menu';
+  const cur = (location.hash.replace(/^#\//, '') || 'dashboard').split('?')[0]; $$('#side a').forEach(a => a.classList.toggle('on', a.dataset.k === cur));
+}
+function navCommit(model) {
+  navSave({ groups: model.filter(x => x.g).map(x => x.g), items: Object.fromEntries(model.filter(x => x.g).map(x => [x.g, x.items.map(i => i[0])])) }); renderNav();
+}
+function navWire() {
+  const side = $('#side'); let drag = null;
+  side.addEventListener('dragstart', e => {
+    const g = e.target.closest('[data-grp]'), a = e.target.closest('a[data-k]');
+    drag = g ? { t: 'g', v: g.dataset.grp } : a ? { t: 'i', v: a.dataset.k, g: a.closest('.navg').dataset.g } : null;
+    if (drag) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', drag.v); (g || a).classList.add('dragging'); }
+  });
+  side.addEventListener('dragend', () => { drag = null; $$('#side .dragging,#side .over').forEach(x => x.classList.remove('dragging', 'over')); });
+  side.addEventListener('dragover', e => {
+    if (!drag) return; const tg = e.target.closest(drag.t === 'g' ? '.navg[data-g]' : 'a[data-k]');
+    if (!tg || (drag.t === 'i' && tg.closest('.navg').dataset.g !== drag.g) || (drag.t === 'g' && !tg.dataset.g)) return;
+    e.preventDefault(); $$('#side .over').forEach(x => x.classList.remove('over')); tg.classList.add('over');
+  });
+  side.addEventListener('drop', e => {
+    if (!drag) return; e.preventDefault();
+    const model = navModel();
+    if (drag.t === 'g') {
+      const tg = e.target.closest('.navg[data-g]'); if (!tg || !tg.dataset.g || tg.dataset.g === drag.v) return;
+      const from = model.findIndex(x => x.g === drag.v), to = model.findIndex(x => x.g === tg.dataset.g), [m] = model.splice(from, 1); model.splice(to, 0, m);
+    } else {
+      const tg = e.target.closest('a[data-k]'); if (!tg || tg.dataset.k === drag.v) return;
+      const grp = model.find(x => x.g === drag.g), from = grp.items.findIndex(i => i[0] === drag.v), to = grp.items.findIndex(i => i[0] === tg.dataset.k), [m] = grp.items.splice(from, 1); grp.items.splice(to, 0, m);
+    }
+    navCommit(model);
+  });
+  side.addEventListener('click', e => {
+    if (e.target.id === 'navedit') { NAV_EDIT = !NAV_EDIT; return renderNav(); }
+    if (e.target.id === 'navreset') { navSave(null); return renderNav(); }
+    const mg = e.target.closest('[data-mg]'), mi = e.target.closest('[data-mi]');
+    if (mg || mi) {
+      e.preventDefault(); e.stopPropagation(); const model = navModel();
+      if (mg) { const g = mg.closest('.navg').dataset.g, i = model.findIndex(x => x.g === g), j = i + +mg.dataset.mg; if (j >= 1 && j < model.length) { [model[i], model[j]] = [model[j], model[i]]; navCommit(model); } }
+      else { const a = mi.closest('a'), grp = model.find(x => x.g === a.closest('.navg').dataset.g), i = grp.items.findIndex(z => z[0] === a.dataset.k), j = i + +mi.dataset.mi; if (j >= 0 && j < grp.items.length) { [grp.items[i], grp.items[j]] = [grp.items[j], grp.items[i]]; navCommit(model); } }
+    }
+  }, true);
+}
 async function start() {
   MANAGER_ONLY.forEach(k => { if (ROUTES[k]) ROUTES[k].role = 'manager'; });
   await loadLookups();
-  const nav = NAV.map(([g, items]) => {
-    const vis = items.filter(([k]) => ROUTES[k] && can(ROUTES[k].role));
-    return vis.length ? `${g ? `<div class="grp">${g}</div>` : ''}${vis.map(([k, ic, t]) => `<a href="#/${k}" data-k="${k}"><span>${ic}</span>${t}</a>`).join('')}` : '';
-  }).join('');
-  $('#root').innerHTML = `<div class="shell"><nav class="side" id="side"><div class="brand"><img class="lgo" src="/logo?v=${esc(L.settings.logo_ver)}" alt=""> <span id="shopname">${esc(L.settings.shop_name)}</span></div>${nav}</nav>
+  $('#root').innerHTML = `<div class="shell"><nav class="side" id="side"><div class="brand"><img class="lgo" src="/logo?v=${esc(L.settings.logo_ver)}" alt=""> <span id="shopname">${esc(L.settings.shop_name)}</span></div><div id="navbox"></div><div class="navtools"><button class="link" id="navedit">✎ Arrange menu</button><button class="link" id="navreset" style="display:none">Reset order</button></div></nav>
    <div class="main"><div class="bar"><button class="menu" id="mb">☰</button><h1 id="title"></h1><span class="mut">${esc(ME.name)} · ${ME.role}</span><button class="sec sm" id="lo">Log out</button></div><div class="page" id="page"></div></div></div>`;
+  renderNav(); navWire();
   $('#mb').onclick = () => $('#side').classList.toggle('open');
-  $('#side').onclick = e => { if (e.target.closest('a')) $('#side').classList.remove('open'); };
+  $('#side').addEventListener('click', e => { if (e.target.closest('a') && !NAV_EDIT) $('#side').classList.remove('open'); });
   $('#lo').onclick = async () => { try { await api('/logout', 'POST'); } catch (e) { } TOKEN = ''; localStorage.removeItem('pos_token'); showLogin(); };
   if (!location.hash || location.hash === '#/') location.hash = '#/dashboard';
   await go();

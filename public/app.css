@@ -142,3 +142,11 @@ table.pl tr.grand.loss td{background:#fde0e0}
 .lgo.big{width:150px;height:150px;display:block;margin:0 auto 10px;box-shadow:0 2px 10px #0003}
 .lgo.xl{width:96px;height:96px}
 .side .brand{display:flex;align-items:center;gap:10px}
+/* draggable menu */
+.side .grp{display:flex;justify-content:space-between;align-items:center;cursor:grab}
+.side .grip{opacity:.0;font-size:12px;letter-spacing:-2px}.side .grp:hover .grip{opacity:.7}
+.side a .mv,.side .grp .mv{margin-left:auto;display:inline-flex;gap:4px}.side a{position:relative}
+.side .mv i{font-style:normal;font-size:11px;background:#ffffff22;border-radius:4px;padding:2px 6px;cursor:pointer}.side .mv i:hover{background:#ffffff55}
+.side .navg a[draggable=true]{cursor:grab}.side .dragging{opacity:.35}
+.side .navg.over{outline:2px dashed #e8a15d;outline-offset:-2px}.side a.over{border-top:2px solid #e8a15d}
+.navtools{padding:12px 16px;display:flex;gap:14px;border-top:1px solid #ffffff18;margin-top:10px}.navtools .link{color:#e8c9a8;font-size:13px}
