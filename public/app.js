@@ -60,7 +60,17 @@ function csvDownload(name, headers, rows) {
 function printHTML(html) { $('#printarea').innerHTML = html; setTimeout(() => window.print(), 50); }
 const clearTimers = () => { TIMERS.forEach(clearInterval); TIMERS = []; };
 const every = (fn, ms) => TIMERS.push(setInterval(() => { if (!document.hidden) fn().catch(() => { }); }, ms));
-const can = role => ({ cashier: 1, manager: 2, admin: 3 }[ME.role] >= { cashier: 1, manager: 2, admin: 3 }[role]);
+const RANKS = { cashier: 1, manager: 2, admin: 3 };
+const custom = () => !!(ME && ME.perms && ME.role !== 'admin');
+const can = role => custom() ? (role === 'cashier' || (role === 'manager' && ME.perms.includes('catalog'))) : RANKS[ME.role] >= RANKS[role];
+/* access rights: which area each page belongs to (pages not listed follow the user's role) */
+const PAGE_MOD = { sell: 'sell', history: 'sell', orders: 'sell', kds: 'sell', return: 'void', returns: 'void', categories: 'catalog', subcategories: 'catalog', items: 'catalog', modifiers: 'catalog', 'item-notes': 'catalog', brands: 'catalog', units: 'catalog', promotions: 'catalog', unavailable: 'catalog', waiters: 'catalog', tables: 'catalog', riders: 'catalog',
+  'inv-home': 'stock', stock: 'stock', stocktake: 'stock', purchases: 'stock', suppliers: 'stock', movements: 'stock', 'inv-reports': 'stock', 'stock-report': 'stock', customers: 'customers', areas: 'customers', 'customer-categories': 'customers', udhaar: 'udhaar', expenses: 'expenses', 'expense-categories': 'expenses', 'expense-report': 'expenses', 'udhaar-report': 'udhaar',
+  reports: 'reports', pnl: 'reports', cashflow: 'reports', closing: 'reports', attendance: 'attendance', staff: 'staff', payroll: 'staff', 'staff-loans': 'staff', 'staff-pay': 'staff' };
+const ACCESS = [['sell', 'Sell, open orders, kitchen screen and sale history'], ['void', 'Cancel (void) orders and take returns'], ['customers', 'Add / edit customers'], ['udhaar', 'Udhaar (credit) page and payments'], ['expenses', 'Expenses'], ['catalog', 'Catalog and restaurant setup (items, categories, tables, waiters, riders…)'],
+  ['stock', 'Inventory (stock, purchases, suppliers, stock take)'], ['reports', 'Reports, profit and day closing'], ['attendance', 'Staff attendance (mark present / absent)'], ['staff', 'Staff salary, wages, loans and payroll']];
+const ACCESS_DEFAULT = { cashier: ['sell', 'customers', 'udhaar'], manager: ['sell', 'void', 'customers', 'udhaar', 'expenses', 'catalog', 'stock', 'reports', 'attendance'] };
+const pageOK = k => { const r = ROUTES[k]; if (!r) return false; if (custom() && PAGE_MOD[k]) return ME.perms.includes(PAGE_MOD[k]); return can(r.role); };
 
 async function loadLookups() {
   L = await api('/lookups');
@@ -153,6 +163,7 @@ const NAV = [
   ['Catalog', [['categories', '🗃️', 'Categories'], ['subcategories', '🧩', 'Sub-Categories'], ['items', '☕', 'Items'], ['modifiers', '➕', 'Modifiers'], ['item-notes', '📝', 'Item Notes'], ['brands', '🏷️', 'Brands'], ['units', '⚖️', 'Units'], ['promotions', '🎁', 'Promotions'], ['unavailable', '⛔', 'Item Availability'], ['pricecheck', '🔎', 'Price Checker'], ['pricelist', '💲', 'Price List']]],
   ['Inventory', [['inv-home', '📊', 'Inventory Overview'], ['stock', '📦', 'Stock'], ['stocktake', '📋', 'Stock Take (count)'], ['purchases', '🛒', 'Purchases'], ['suppliers', '🚚', 'Suppliers'], ['movements', '🔄', 'Stock Movements'], ['inv-reports', '📑', 'Inventory Reports']]],
   ['Customers', [['customers', '👥', 'Customers'], ['areas', '📍', 'Areas'], ['customer-categories', '🏅', 'Customer Categories']]],
+  ['Staff', [['staff', '👷', 'Staff'], ['attendance', '🗓️', 'Attendance'], ['payroll', '💵', 'Payroll'], ['staff-loans', '🤝', 'Loans & Advances'], ['staff-pay', '🧾', 'Salary Payments']]],
   ['Udhaar & Expenses', [['udhaar', '🧾', 'Udhaar (Credit)'], ['expenses', '💸', 'Expenses'], ['expense-categories', '🏷️', 'Expense Categories']]],
   ['Reports', [['reports', '📈', 'Sales Reports'], ['pnl', '💰', 'Profit & Loss'], ['cashflow', '🏦', 'Cash Flow'], ['closing', '🔒', 'Day Closing'], ['stock-report', '📦', 'Stock Report'], ['expense-report', '📉', 'Expense Report'], ['udhaar-report', '📒', 'Udhaar Report']]],
   ['Restaurant Setup', [['waiters', '🧑‍🍳', 'Waiters'], ['tables', '🪑', 'Tables'], ['riders', '🛵', 'Riders']]],
@@ -225,10 +236,10 @@ route('tables', 'Tables', 'cashier', crudPage({
 }));
 route('users', 'Users', 'admin', crudPage({
   endpoint: 'users', title: 'Users', single: 'user', write: 'admin',
-  extra: [{ key: 'pw', label: '🔑 Reset password', cls: 'sec', run: (r, d) => formModal(`Reset password for ${r.username}`, [{ k: 'password', label: 'New password (min 6 characters)', type: 'text', def: Math.random().toString(36).slice(2, 10) }], {},
+  extra: [{ key: 'acc', label: '🔐 Access rights', cls: 'sec', run: (r, d) => accessModal(r, d) }, { key: 'pw', label: '🔑 Reset password', cls: 'sec', run: (r, d) => formModal(`Reset password for ${r.username}`, [{ k: 'password', label: 'New password (min 6 characters)', type: 'text', def: Math.random().toString(36).slice(2, 10) }], {},
     async v => { if (!v.password || v.password.length < 6) throw new Error('At least 6 characters'); await api(`/users/${r.id}/password`, 'POST', { password: v.password }); closeModal(); d(); const m = modal(`<h3>Password changed</h3><p>New password for <b>${esc(r.username)}</b>:</p><p style="font-size:22px;font-weight:700;letter-spacing:1px">${esc(v.password)}</p><p class="mut">Write it down and give it to them. They have been signed out.</p><div class="mfoot"><button data-a="x">OK</button></div>`); m.onclick = e => { if (e.target.closest('[data-a=x]')) closeModal(); }; }) }],
   hint: '<b>Admin</b>: everything. <b>Manager</b>: sells, catalog, reports, returns, voids. <b>Cashier</b>: sells and views orders only.',
-  cols: [{ h: 'Username', f: r => esc(r.username) }, { h: 'Name', f: r => esc(r.name) }, { h: 'Role', f: r => `<span class="pill blue">${esc(r.role)}</span>` }, { h: 'Status', f: r => yes(r.active) }],
+  cols: [{ h: 'Username', f: r => esc(r.username) }, { h: 'Name', f: r => esc(r.name) }, { h: 'Role', f: r => `<span class="pill blue">${esc(r.role)}</span>` }, { h: 'Access', f: r => r.role === 'admin' ? 'Everything' : r.perms ? `<span class="pill warn">Custom · ${r.perms.length} areas</span>` : '<span class="mut">Role default</span>' }, { h: 'Status', f: r => yes(r.active) }],
   fields: r => [{ k: 'username', label: 'Username', ro: !!r }, { k: 'name', label: 'Full name' }, { k: 'role', label: 'Role', type: 'select', noblank: true, options: () => [{ v: 'cashier', l: 'Cashier' }, { v: 'manager', l: 'Manager' }, { v: 'admin', l: 'Admin' }] },
   { k: 'password', label: r ? 'New password (leave blank to keep)' : 'Password (min 6 characters)', type: 'password' }, activeField]
 }));
@@ -479,6 +490,26 @@ route('settings', 'System Settings', 'admin', async el => {
     if (a.dataset.a === 'pw') changePassword();
   });
 });
+function accessModal(u, after) {
+  if (u.role === 'admin') return toast('Admins always have full access. Change the role to Manager or Cashier first if you want to limit this person.', 'err');
+  let mode = u.perms ? 'custom' : 'default', set = new Set(u.perms || ACCESS_DEFAULT[u.role] || []);
+  const b = modal('', 'wide'), draw = () => {
+    b.innerHTML = `<h3>Access rights · ${esc(u.name)} <small class="mut">(${esc(u.username)}, ${esc(u.role)})</small></h3>
+     <label class="chk"><input type="radio" name="am" value="default" ${mode === 'default' ? 'checked' : ''}> <b>Use the normal ${esc(u.role)} rights</b></label>
+     <label class="chk"><input type="radio" name="am" value="custom" ${mode === 'custom' ? 'checked' : ''}> <b>Choose exactly what this person can use</b></label>
+     <div style="margin:10px 0 4px;${mode === 'custom' ? '' : 'opacity:.4;pointer-events:none'}"><div class="auto" style="margin-bottom:8px"><button class="sec sm" data-p="cashier">Fill like a cashier</button> <button class="sec sm" data-p="manager">Fill like a manager</button> <button class="sec sm" data-p="none">Clear all</button> <button class="sec sm" data-p="all">Select all</button></div>
+     ${ACCESS.map(([k, l]) => `<label class="chk"><input type="checkbox" data-k="${k}" ${set.has(k) ? 'checked' : ''}> ${esc(l)}</label>`).join('')}</div>
+     <p class="mut">Pages the person is not allowed to use disappear from their menu, and the server refuses them too. Settings, Users and Backup always stay admin-only. The person is signed out so the new rights apply at the next login.</p>
+     <div class="mfoot"><button class="sec" data-a="x">Cancel</button><button class="ok" data-a="save">Save rights</button></div>`;
+  };
+  draw();
+  b.onchange = e => { if (e.target.name === 'am') { mode = e.target.value; draw(); } if (e.target.dataset.k) e.target.checked ? set.add(e.target.dataset.k) : set.delete(e.target.dataset.k); };
+  b.onclick = safe(async e => {
+    const p = e.target.closest('[data-p]'); if (p) { set = new Set(p.dataset.p === 'all' ? ACCESS.map(a => a[0]) : p.dataset.p === 'none' ? [] : ACCESS_DEFAULT[p.dataset.p]); return draw(); }
+    const a = e.target.closest('[data-a]'); if (!a) return; if (a.dataset.a === 'x') return closeModal();
+    await api(`/users/${u.id}/perms`, 'POST', { perms: mode === 'custom' ? [...set] : null }); closeModal(); toast('Access rights saved', 'ok'); after();
+  });
+}
 function changePassword() {
   formModal('Change password', [{ k: 'current', label: 'Current password', type: 'password' }, { k: 'password', label: 'New password (min 6 characters)', type: 'password' }], {}, async v => {
     await api('/me/password', 'POST', v); closeModal(); toast('Password changed', 'ok');
@@ -597,7 +628,7 @@ const navSaved = () => { try { return JSON.parse(localStorage.getItem(navKey()))
 const navSave = o => { try { o ? localStorage.setItem(navKey(), JSON.stringify(o)) : localStorage.removeItem(navKey()); } catch { } };
 function navModel() {                                   // visible groups in the saved order
   const sv = navSaved() || { groups: [], items: {} };
-  const groups = NAV.map(([g, items]) => ({ g, items: items.filter(([k]) => ROUTES[k] && can(ROUTES[k].role)) })).filter(x => x.items.length);
+  const groups = NAV.map(([g, items]) => ({ g, items: items.filter(([k]) => pageOK(k)) })).filter(x => x.items.length);
   const rank = (arr, key, i) => { const p = arr.indexOf(key); return p < 0 ? 1e6 + i : p; };
   const top = groups.filter(x => !x.g), rest = groups.filter(x => x.g);
   rest.sort((a, b) => rank(sv.groups, a.g, rest.indexOf(a)) - rank(sv.groups, b.g, rest.indexOf(b)));
@@ -669,7 +700,7 @@ async function go() {
   if (!ME) return;
   clearTimers(); closeModal();
   let k = (location.hash.replace(/^#\//, '') || 'dashboard').split('?')[0];
-  if (!ROUTES[k] || !can(ROUTES[k].role)) k = 'dashboard';
+  if (!ROUTES[k] || !pageOK(k)) k = 'dashboard';
   CUR = k;
   navSync();
   $('#title').textContent = ROUTES[k].title; document.title = ROUTES[k].title + ' · ' + L.settings.shop_name;
