@@ -20,6 +20,11 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(path.join(DATA_DIR, 'backups'), { recursive: true });
 const DB_FILE = path.join(DATA_DIR, 'cafe.db');
 
+const PENDING = path.join(DATA_DIR, 'restore-pending.db');
+if (fs.existsSync(PENDING)) {   // a database uploaded in Backup & Updates: swap it in before anything opens the old one
+  try { for (const x of ['-wal', '-shm']) fs.rmSync(DB_FILE + x, { force: true }); fs.copyFileSync(PENDING, DB_FILE); console.log('  Restored the uploaded database.'); } catch (e) { console.error('Restore failed:', e.message); }
+  fs.rmSync(PENDING, { force: true });
+}
 const db = new DatabaseSync(DB_FILE);
 db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
 
@@ -652,6 +657,12 @@ on('POST', '/users', 'admin', ({ body }) => {
   if (!RANK[body.role]) bad('Choose a role');
   try { run('INSERT INTO users(username,name,pass_hash,role,created) VALUES(?,?,?,?,?)', un, body.name.trim(), hashPw(body.password), body.role, Date.now()); }
   catch (e) { if (/UNIQUE/.test(e.message)) bad('That username is taken', 409); throw e; }
+  return { ok: true };
+});
+on('POST', '/users/:id/password', 'admin', ({ body, params }) => {
+  const id = +params.id; if (!q1('SELECT id FROM users WHERE id=?', id)) bad('User not found', 404);
+  const pw = String(body.password || ''); if (pw.length < 6) bad('Password must be at least 6 characters');
+  run('UPDATE users SET pass_hash=? WHERE id=?', hashPw(pw), id); run('DELETE FROM sessions WHERE user_id=?', id); LOGIN_FAILS.clear();   // signs that user out everywhere and lifts any login lock
   return { ok: true };
 });
 on('PUT', '/users/:id', 'admin', ({ body, params, user }) => {
@@ -1362,6 +1373,26 @@ on('POST', '/backup/copy-now', 'admin', async () => {
 });
 setInterval(() => { try { if (getSettings().update_repo && getSettings().update_auto_check === '1') checkUpdate().catch(() => { }); } catch { } }, 6 * 3600e3);
 
+on('POST', '/admin/restore', 'admin', async ({ raw, user, headers }) => {
+  const u = q1('SELECT pass_hash FROM users WHERE id=?', user.id);
+  if (!checkPw(String(headers['x-password'] || ''), u.pass_hash)) bad('Wrong password', 403);
+  if (headers['x-confirm'] !== 'RESTORE') bad('Type RESTORE to confirm');
+  if (!raw || raw.length < 4096 || raw.subarray(0, 16).toString('latin1') !== 'SQLite format 3\u0000') bad('That file is not a POS database (.db backup file)');
+  const tmp = path.join(DATA_DIR, 'restore-check.db'); fs.writeFileSync(tmp, raw);
+  try {
+    const t = new DatabaseSync(tmp, { readOnly: true });
+    const ok = t.prepare('PRAGMA integrity_check').get(); const names = t.prepare(`SELECT name FROM sqlite_master WHERE type='table'`).all().map(x => x.name);
+    for (const need of ['users', 'items', 'sales', 'settings']) if (!names.includes(need)) { t.close(); bad(`This file is not a Cafe Yadgaar POS backup (no "${need}" data)`); }
+    const admins = t.prepare(`SELECT COUNT(*) AS n FROM users WHERE role='admin' AND active=1`).get().n; const info = { sales: t.prepare('SELECT COUNT(*) AS n FROM sales').get().n, items: t.prepare('SELECT COUNT(*) AS n FROM items').get().n };
+    t.close();
+    if (Object.values(ok)[0] !== 'ok') bad('That backup file is damaged');
+    if (!admins) bad('That backup has no active admin user, so nobody could log in');
+    const keep = path.join(DATA_DIR, 'backups', `before-restore-${Date.now()}.db`); await backup(db, keep); copyBackupOut(keep);   // your current data is saved first
+    for (const x of ['-wal', '-shm']) fs.rmSync(tmp + x, { force: true });
+    fs.renameSync(tmp, PENDING); restartSoon('none');
+    return { ok: true, restarting: true, ...info, kept: path.basename(keep) };
+  } catch (e) { fs.rmSync(tmp, { force: true }); for (const x of ['-wal', '-shm']) fs.rmSync(tmp + x, { force: true }); if (e instanceof HttpError) throw e; bad('Could not read that file as a POS backup'); }
+});
 on('POST', '/admin/clear-sales', 'admin', async ({ body, user }) => {
   const u = q1('SELECT pass_hash FROM users WHERE id=?', user.id);
   if (!checkPw(String(body.password || ''), u.pass_hash)) bad('Wrong password', 403);
@@ -1393,6 +1424,13 @@ function authenticate(req) {
   const row = q1(`SELECT u.id,u.username,u.name,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>? AND u.active=1`, token, Date.now());
   return row ? { user: row, token } : null;
 }
+function readRaw(req, max) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const chunks = [];
+    req.on('data', c => { size += c.length; if (size > max) { reject(new HttpError(413, 'File too large')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => resolve(Buffer.concat(chunks))); req.on('error', reject);
+  });
+}
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let size = 0; const chunks = [];
@@ -1415,9 +1453,11 @@ async function handleApi(req, res, url) {
     if (!auth) bad('Please log in', 401);
     if (RANK[auth.user.role] < RANK[route.role]) bad('You do not have permission to do that', 403);
   }
-  const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readBody(req) : {};
+  let raw = null;
+  if (p === '/admin/restore') raw = await readRaw(req, 300e6);
+  const body = raw ? {} : ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readBody(req) : {};
   const params = route.re.exec(p).groups || {};
-  const out = await route.fn({ body, params, query: Object.fromEntries(url.searchParams), user: auth && auth.user, token: auth && auth.token, ip: req.socket.remoteAddress });
+  const out = await route.fn({ body, raw, headers: req.headers, params, query: Object.fromEntries(url.searchParams), user: auth && auth.user, token: auth && auth.token, ip: req.socket.remoteAddress });
   if (out && out._file) {
     res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${out._name}"` });
     return fs.createReadStream(out._file).pipe(res);
@@ -1463,6 +1503,13 @@ async function autoBackup() {
   } catch (e) { console.error('Backup failed:', e.message); }
 }
 
+if (require.main === module && process.argv[2] === '--reset-password') {   // used by Reset-Password.bat when nobody can log in
+  const [, , , un, pw] = process.argv, u = q1('SELECT * FROM users WHERE username=?', String(un || '').trim().toLowerCase());
+  if (!u) { console.log('\n  No user named "' + un + '". Users: ' + q('SELECT username FROM users').map(x => x.username).join(', ')); process.exit(1); }
+  if (!pw || pw.length < 6) { console.log('\n  The new password must be at least 6 characters.'); process.exit(1); }
+  run('UPDATE users SET pass_hash=?, active=1 WHERE id=?', hashPw(pw), u.id); run('DELETE FROM sessions WHERE user_id=?', u.id);
+  console.log('\n  Done. User "' + u.username + '" can now log in with the new password.'); process.exit(0);
+}
 if (require.main === module) {
   server.on('error', e => {
     if (e.code === 'EADDRINUSE') console.log(`\n  The POS server is already running on port ${PORT}.\n  Just open http://localhost:${PORT} in your browser.\n`);
