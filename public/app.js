@@ -225,6 +225,8 @@ route('tables', 'Tables', 'cashier', crudPage({
 }));
 route('users', 'Users', 'admin', crudPage({
   endpoint: 'users', title: 'Users', single: 'user', write: 'admin',
+  extra: [{ key: 'pw', label: '🔑 Reset password', cls: 'sec', run: (r, d) => formModal(`Reset password for ${r.username}`, [{ k: 'password', label: 'New password (min 6 characters)', type: 'text', def: Math.random().toString(36).slice(2, 10) }], {},
+    async v => { if (!v.password || v.password.length < 6) throw new Error('At least 6 characters'); await api(`/users/${r.id}/password`, 'POST', { password: v.password }); closeModal(); d(); const m = modal(`<h3>Password changed</h3><p>New password for <b>${esc(r.username)}</b>:</p><p style="font-size:22px;font-weight:700;letter-spacing:1px">${esc(v.password)}</p><p class="mut">Write it down and give it to them. They have been signed out.</p><div class="mfoot"><button data-a="x">OK</button></div>`); m.onclick = e => { if (e.target.closest('[data-a=x]')) closeModal(); }; }) }],
   hint: '<b>Admin</b>: everything. <b>Manager</b>: sells, catalog, reports, returns, voids. <b>Cashier</b>: sells and views orders only.',
   cols: [{ h: 'Username', f: r => esc(r.username) }, { h: 'Name', f: r => esc(r.name) }, { h: 'Role', f: r => `<span class="pill blue">${esc(r.role)}</span>` }, { h: 'Status', f: r => yes(r.active) }],
   fields: r => [{ k: 'username', label: 'Username', ro: !!r }, { k: 'name', label: 'Full name' }, { k: 'role', label: 'Role', type: 'select', noblank: true, options: () => [{ v: 'cashier', l: 'Cashier' }, { v: 'manager', l: 'Manager' }, { v: 'admin', l: 'Admin' }] },
@@ -493,6 +495,9 @@ route('backup', 'Backup & Updates', 'admin', async el => {
      <p class="mut">Install <b>Google Drive for desktop</b> on this computer and sign in. Then type the path of a folder inside it (for example <code>G:\My Drive\CafeYadgaar-Backups</code>). Every daily and manual backup is copied there automatically (the newest 30 are kept). Create the folder first.</p>
      <div class="row"><div><label>Backup copy folder</label><input id="b_dir" value="${esc(S.backup_copy_dir)}" placeholder="G:\\My Drive\\CafeYadgaar-Backups"></div><div class="auto"><button data-a="savedir">Save</button></div><div class="auto"><button class="sec" data-a="copynow">Back up &amp; copy now</button></div></div>
      ${u.copy ? `<p class="${u.copy.ok ? 'up' : 'down'}">${u.copy.ok ? '✔' : '✖'} ${esc(u.copy.msg)} <small class="mut">(${ago(u.copy.ts)})</small></p>` : ''}</div>
+    <div class="card" style="max-width:760px"><h2>Upload (restore) a database</h2>
+     <p>Replace <b>everything</b> in this POS with a backup file (<code>.db</code>), for example one downloaded earlier, copied from Google Drive, or from another computer. Your current data is saved automatically first, and the POS restarts. Users and passwords come from the backup file.</p>
+     <div class="row"><div><label>Backup file (.db)</label><input type="file" id="r_file" accept=".db,.sqlite,.sqlite3"></div><div class="auto"><button class="bad" data-a="restore">⬆ Upload and restore…</button></div></div></div>
     <div class="card" style="max-width:760px;border:1px solid var(--bad)"><h2>Delete sales data</h2>
      <p>Removes <b>all orders, sale items and returns</b> (for example the practice sales you made while testing) and restarts order numbers from 1. Items, categories, customers, users and settings are <b>not</b> touched. A backup is saved automatically first.</p>
      <label class="chk"><input type="checkbox" id="x_ud"> Also delete Udhaar (credit) records, and so reset every customer's balance to 0</label>
@@ -539,6 +544,18 @@ route('backup', 'Backup & Updates', 'admin', async el => {
         const r = ev.target.closest('[data-r]'); if (!r) return; if (r.dataset.r === '0') return closeModal();
         const res = await api('/admin/clear-sales', 'POST', { ...opt, password: $('#cs_pw', b).value, confirm: $('#cs_cf', b).value.trim() });
         closeModal(); await loadLookups(); toast(`Deleted ${res.deleted.sales} orders. Backup saved: ${res.backup}`, 'ok');
+      });
+    }
+    if (k === 'restore') {
+      const f = $('#r_file', el).files[0]; if (!f) return toast('Choose a backup file first', 'err');
+      const b = modal(`<h3 style="color:var(--bad)">Restore from “${esc(f.name)}” (${(f.size / 1048576).toFixed(1)} MB)?</h3><p>All current data (orders, items, customers, users, settings) will be replaced by what is in this file. A backup of the current data is saved first.</p>
+        <label>Your password</label><input id="rs_pw" type="password" autocomplete="current-password"><label>Type RESTORE to confirm</label><input id="rs_cf" autocomplete="off">
+        <div class="mfoot"><button class="sec" data-r="0">Cancel</button><button class="bad" data-r="1">Restore now</button></div>`);
+      b.onclick = safe(async ev => {
+        const r = ev.target.closest('[data-r]'); if (!r) return; if (r.dataset.r === '0') return closeModal();
+        const res = await fetch('/api/admin/restore', { method: 'POST', headers: { Authorization: 'Bearer ' + TOKEN, 'Content-Type': 'application/octet-stream', 'x-password': $('#rs_pw', b).value, 'x-confirm': $('#rs_cf', b).value.trim() }, body: f });
+        const j = await res.json().catch(() => ({})); if (!res.ok) throw new Error(j.error || 'Restore failed');
+        closeModal(); await waitRestart(`Restored: ${j.items} items, ${j.sales} orders`);
       });
     }
     if (k === 'savedir') { await api('/settings', 'PUT', { backup_copy_dir: $('#b_dir', el).value.trim() }); toast('Saved', 'ok'); draw(); }
