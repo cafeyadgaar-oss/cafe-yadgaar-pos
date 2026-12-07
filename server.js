@@ -1357,6 +1357,23 @@ on('POST', '/backup/copy-now', 'admin', async () => {
 });
 setInterval(() => { try { if (getSettings().update_repo && getSettings().update_auto_check === '1') checkUpdate().catch(() => { }); } catch { } }, 6 * 3600e3);
 
+on('POST', '/admin/clear-sales', 'admin', async ({ body, user }) => {
+  const u = q1('SELECT pass_hash FROM users WHERE id=?', user.id);
+  if (!checkPw(String(body.password || ''), u.pass_hash)) bad('Wrong password', 403);
+  if (body.confirm !== 'DELETE') bad('Type DELETE to confirm');
+  const f = path.join(DATA_DIR, 'backups', `before-clear-${Date.now()}.db`);
+  await backup(db, f); copyBackupOut(f);                                   // safety copy first: you can restore this file if you change your mind
+  const n = {};
+  tx(() => {
+    n.sales = q1('SELECT COUNT(*) AS n FROM sales').n;
+    run('DELETE FROM return_items'); run('DELETE FROM returns'); run('DELETE FROM sale_items'); run('DELETE FROM sales');
+    if (body.udhaar) { n.udhaar = q1('SELECT COUNT(*) AS n FROM udhaar_entries').n; run('DELETE FROM udhaar_entries'); }
+    if (body.expenses) { n.expenses = q1('SELECT COUNT(*) AS n FROM expenses').n; run('DELETE FROM expenses'); }
+    if (body.stock) { n.stock = q1('SELECT COUNT(*) AS n FROM stock_moves').n; run('DELETE FROM stock_moves'); run('DELETE FROM purchase_items'); run('DELETE FROM purchases'); run('DELETE FROM supplier_payments'); }
+    if (body.closings) run('DELETE FROM day_closings');
+  });
+  return { ok: true, deleted: n, backup: path.basename(f) };
+});
 on('GET', '/backup', 'admin', async () => {
   const f = path.join(DATA_DIR, 'backups', `manual-${Date.now()}.db`);
   await backup(db, f); copyBackupOut(f);
