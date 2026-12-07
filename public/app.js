@@ -329,6 +329,10 @@ route('settings', 'System Settings', 'admin', async el => {
    <div class="row">${F('daily_target', 'Daily sales target (0 = off)', 'number', 'min="0"')}${F('country_code', 'Phone country code (for WhatsApp reminders, e.g. 92)')}</div>
    <label class="chk"><input type="checkbox" id="s_round" ${s.round === '1' ? 'checked' : ''}> Round bill total to the nearest whole rupee</label>
    ${F('footer', 'Receipt footer message')}
+   <h3 style="margin-top:18px">Logo</h3>
+   <div class="row" style="align-items:center"><div class="auto"><img class="lgo xl" id="logoprev" src="/logo?v=${esc(s.logo_ver)}" alt="logo"></div>
+    <div class="auto"><input type="file" id="logofile" accept="image/png,image/jpeg,image/webp" style="display:none"><button class="sec" data-a="logoup">Upload new logo</button> <button class="sec" data-a="logodef">Use the original logo</button></div></div>
+   <label class="chk"><input type="checkbox" id="s_receipt_logo" ${s.receipt_logo === '1' ? 'checked' : ''}> Print the logo at the top of receipts (normal print dialog mode only; thermal printers print it in black and white)</label>
    <h3 style="margin-top:18px">Receipt language (Urdu)</h3>
    <div class="row"><div><label>Print receipts in</label>${SEL('receipt_lang', [['en', 'English only'], ['ur', 'Urdu (item names in Urdu where entered)'], ['both', 'English + Urdu (both lines)']])}</div></div>
    <div class="row"><div><label>Cafe name in Urdu</label><input id="s_shop_name_ur" dir="rtl" lang="ur" value="${esc(s.shop_name_ur)}"></div><div><label>Footer message in Urdu</label><input id="s_footer_ur" dir="rtl" lang="ur" value="${esc(s.footer_ur)}" placeholder="تشریف لانے کا شکریہ!"></div></div>
@@ -346,8 +350,19 @@ route('settings', 'System Settings', 'admin', async el => {
    <div class="row"><div><label>When an item is out of stock</label>${SEL('stock_block', [['0', 'Warn only, still allow the sale'], ['1', 'Block the sale']])}</div></div>
    <div class="mfoot"><button data-a="save">Save settings</button></div></div>
    <div class="card" style="max-width:760px"><h3>My account</h3><button class="sec" data-a="pw">Change my password</button></div>`;
+  el.onchange = safe(async e => {
+    if (e.target.id !== 'logofile' || !e.target.files[0]) return;
+    const f = e.target.files[0]; if (!/^image\/(png|jpeg|webp)$/.test(f.type)) throw new Error('Choose a PNG, JPG or WebP picture');
+    const img = new Image(); img.src = URL.createObjectURL(f); await img.decode();
+    const sc = Math.min(1, 512 / Math.max(img.width, img.height)), c = document.createElement('canvas'); c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    await api('/logo', 'POST', { data: f.type === 'image/png' ? c.toDataURL('image/png') : c.toDataURL('image/jpeg', 0.92) });
+    await loadLookups(); $$('img.lgo').forEach(i => { i.src = '/logo?v=' + L.settings.logo_ver; }); toast('Logo updated', 'ok');
+  });
   el.onclick = safe(async e => {
     const a = e.target.closest('[data-a]'); if (!a) return;
+    if (a.dataset.a === 'logoup') { $('#logofile', el).click(); return; }
+    if (a.dataset.a === 'logodef') { await api('/logo', 'DELETE'); await loadLookups(); toast('Original logo restored', 'ok'); return ROUTES.settings.render(el); }
     if (a.dataset.a === 'ptest' || a.dataset.a === 'dtest') {
       const g = k => $('#s_' + k, el).value;
       await api('/print/test', 'POST', { printer_type: g('printer_type'), printer_name: g('printer_name'), printer_ip: g('printer_ip'), printer_port: g('printer_port'), paper_chars: g('paper_chars'), drawer: a.dataset.a === 'dtest' });
@@ -355,7 +370,7 @@ route('settings', 'System Settings', 'admin', async el => {
     }
     if (a.dataset.a === 'save') {
       const body = {}; for (const k of ['shop_name', 'phone', 'address', 'currency', 'tax_label', 'tax_rate', 'service_rate', 'daily_target', 'footer', 'country_code', 'shop_name_ur', 'footer_ur', 'receipt_lang', 'print_mode', 'printer_type', 'printer_name', 'printer_ip', 'printer_port', 'paper_chars', 'drawer_open', 'auto_print', 'print_kot', 'stock_block']) body[k] = $('#s_' + k, el).value;
-      body.round = $('#s_round', el).checked ? '1' : '0';
+      body.round = $('#s_round', el).checked ? '1' : '0'; body.receipt_logo = $('#s_receipt_logo', el).checked ? '1' : '0';
       await api('/settings', 'PUT', body); await loadLookups(); $('#shopname') && ($('#shopname').textContent = L.settings.shop_name); toast('Settings saved', 'ok');
     }
     if (a.dataset.a === 'pw') changePassword();
@@ -421,7 +436,7 @@ route('backup', 'Backup & Updates', 'admin', async el => {
 /* ====================== shell / login ====================== */
 function showLogin(msg) {
   clearTimers(); ME = null;
-  $('#root').innerHTML = `<div class="login card"><div class="logo">☕</div><h2>Cafe Yadgaar POS</h2><p class="mut">${esc(msg || 'Please log in')}</p>
+  $('#root').innerHTML = `<div class="login card"><img class="lgo big" src="/logo" alt="Cafe Yadgaar"><h2>Cafe Yadgaar POS</h2><p class="mut">${esc(msg || 'Please log in')}</p>
    <form id="lf"><label>Username</label><input id="lu" autocomplete="username" autofocus><label>Password</label><input id="lp" type="password" autocomplete="current-password"><br><br><button style="width:100%">Log in</button></form></div>`;
   $('#lf').onsubmit = safe(async e => {
     e.preventDefault();
@@ -437,7 +452,7 @@ async function start() {
     const vis = items.filter(([k]) => ROUTES[k] && can(ROUTES[k].role));
     return vis.length ? `${g ? `<div class="grp">${g}</div>` : ''}${vis.map(([k, ic, t]) => `<a href="#/${k}" data-k="${k}"><span>${ic}</span>${t}</a>`).join('')}` : '';
   }).join('');
-  $('#root').innerHTML = `<div class="shell"><nav class="side" id="side"><div class="brand">☕ <span id="shopname">${esc(L.settings.shop_name)}</span></div>${nav}</nav>
+  $('#root').innerHTML = `<div class="shell"><nav class="side" id="side"><div class="brand"><img class="lgo" src="/logo?v=${esc(L.settings.logo_ver)}" alt=""> <span id="shopname">${esc(L.settings.shop_name)}</span></div>${nav}</nav>
    <div class="main"><div class="bar"><button class="menu" id="mb">☰</button><h1 id="title"></h1><span class="mut">${esc(ME.name)} · ${ME.role}</span><button class="sec sm" id="lo">Log out</button></div><div class="page" id="page"></div></div></div>`;
   $('#mb').onclick = () => $('#side').classList.toggle('open');
   $('#side').onclick = e => { if (e.target.closest('a')) $('#side').classList.remove('open'); };

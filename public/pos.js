@@ -11,7 +11,7 @@ function receiptHTML(s) {
   const who = [s.table_name && [lb('Table', 'table'), esc(s.table_name)].join(' '), s.waiter_name && [lb('Waiter', 'waiter'), esc(s.waiter_name)].join(': '), s.rider_name && [lb('Rider', 'rider'), esc(s.rider_name)].join(': ')].filter(Boolean).join(' · ');
   const shop = m === 'ur' && S.shop_name_ur ? `<span class="ur">${esc(S.shop_name_ur)}</span>` : esc(S.shop_name) + (m === 'both' && S.shop_name_ur ? `<br><span class="ur">${esc(S.shop_name_ur)}</span>` : '');
   const foot = m === 'ur' && S.footer_ur ? `<span class="ur">${esc(S.footer_ur)}</span>` : esc(S.footer) + (m === 'both' && S.footer_ur ? `<br><span class="ur">${esc(S.footer_ur)}</span>` : '');
-  return `<div class="rc"><div class="c big">${shop}</div><div class="c">${esc(S.address)}${S.phone ? '<br>' + esc(S.phone) : ''}</div><hr>
+  return `<div class="rc">${S.receipt_logo === '1' ? `<div class="c"><img src="/logo?v=${esc(S.logo_ver)}" style="width:24mm;height:auto;border-radius:50%;filter:grayscale(1) contrast(1.3)" alt=""></div>` : ''}<div class="c big">${shop}</div><div class="c">${esc(S.address)}${S.phone ? '<br>' + esc(S.phone) : ''}</div><hr>
   <div class="l"><span><b>${lb('Order', 'order')} #${pad4(s.no)}</b></span><span>${typeLbl(s.type)}</span></div>
   <div>${dt(s.ts)}</div><div>${lb('Cashier', 'cashier')}: ${esc(s.user_name)}</div>${who ? `<div>${who}</div>` : ''}
   ${s.customer_name ? `<div>${lb('Customer', 'customer')}: ${esc(s.customer_name)} ${esc(s.customer_phone || '')}</div>` : ''}${s.type === 'deliv' && s.customer_address ? `<div>${esc(s.customer_address)}</div>` : ''}
