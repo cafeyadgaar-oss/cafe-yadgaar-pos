@@ -41,11 +41,11 @@ route('stock', 'Stock', 'cashier', async el => {
 });
 
 /* ====================== Purchases ====================== */
-function purchaseModal(after) {
+function purchaseModal(after, supId) {
   const tracked = L.items.filter(i => i.track_stock);
   if (!tracked.length) return toast('Tick "Track stock" on the items you buy first (Catalog → Items → Edit)', 'err');
   let lines = [{ item_id: '', qty: '', unit_cost: '' }];
-  const b = modal('', 'wide');
+  const b = modal('', 'wide'); b._sup = supId || '';
   const draw = () => {
     const tot = lines.reduce((a, l) => a + (+l.qty || 0) * (+l.unit_cost || 0), 0);
     b.innerHTML = `<h3>Receive purchase</h3>
@@ -53,19 +53,26 @@ function purchaseModal(after) {
      <div class="tbl" style="margin-top:8px"><table><tr><th>Item</th><th class="r" style="width:110px">Qty</th><th class="r" style="width:130px">Unit cost</th><th class="r">Line total</th><th></th></tr>
      ${lines.map((l, i) => `<tr><td><select data-f="item_id" data-i="${i}"><option value="">Choose item…</option>${tracked.map(t => `<option value="${t.id}" ${+l.item_id === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></td>
       <td><input data-f="qty" data-i="${i}" type="number" min="0" step="any" value="${esc(l.qty)}"></td><td><input data-f="unit_cost" data-i="${i}" type="number" min="0" step="any" value="${esc(l.unit_cost)}"></td>
-      <td class="r">${fmt((+l.qty || 0) * (+l.unit_cost || 0))}</td><td><button class="sm sec" data-rm="${i}">✕</button></td></tr>`).join('')}</table></div>
+      <td class="r" data-lt="${i}">${fmt((+l.qty || 0) * (+l.unit_cost || 0))}</td><td><button class="sm sec" data-rm="${i}">✕</button></td></tr>`).join('')}</table></div>
      <button class="sm sec" data-a="addline" style="margin-top:8px">+ Add another item</button>
-     <label>Note</label><input id="p_note" value="${esc(b._note || '')}">
-     <p class="mut">Receiving adds to stock and updates each item's cost price (used for profit). Pay the supplier as usual and record it under Expenses if you want it in your cash reports.</p>
-     <div class="tot g"><span>Total</span><span>${fmt(tot)}</span></div>
+     <div class="row"><div><label>Note</label><input id="p_note" value="${esc(b._note || '')}"></div><div><label>Paid now (leave empty = paid in full)</label><input id="p_paid" type="number" min="0" step="any" value="${esc(b._paid || '')}" placeholder="${tot}"></div></div>
+     <p class="mut">Receiving adds to stock and updates each item's cost price (used for profit). If you pay only part (or nothing), the rest is kept as <b>owed to the supplier</b> and shown under Suppliers. Pick a supplier for that.</p>
+     <div class="tot g"><span>Total</span><span id="p_tot">${fmt(tot)}</span></div><div class="tot" id="p_owe" style="display:none"><span>Will be owed to supplier</span><span></span></div>
      <div class="mfoot"><button class="sec" data-a="x">Cancel</button><button class="ok" data-a="ok">Save &amp; add to stock</button></div>`;
+    totals();
   };
-  const keep = () => { b._sup = $('#p_sup', b).value; b._ref = $('#p_ref', b).value; b._day = $('#p_day', b).value; b._note = $('#p_note', b).value; };
+  const totals = () => {
+    const tot = lines.reduce((a, l) => a + (+l.qty || 0) * (+l.unit_cost || 0), 0), pd = $('#p_paid', b).value;
+    $('#p_tot', b).textContent = fmt(tot); $('#p_paid', b).placeholder = tot; lines.forEach((l, i) => { $(`[data-lt="${i}"]`, b).textContent = fmt((+l.qty || 0) * (+l.unit_cost || 0)); });
+    const o = $('#p_owe', b), due = pd !== '' && +pd < tot; o.style.display = due ? '' : 'none'; if (due) o.lastElementChild.textContent = fmt(tot - (+pd || 0));
+  };
+  const keep = () => { b._sup = $('#p_sup', b).value; b._ref = $('#p_ref', b).value; b._day = $('#p_day', b).value; b._note = $('#p_note', b).value; b._paid = $('#p_paid', b).value; };
   draw();
   b.onchange = e => { const t = e.target; if (t.dataset.f) {
     lines[+t.dataset.i][t.dataset.f] = t.value;
     if (t.dataset.f === 'item_id' && t.value && !lines[+t.dataset.i].unit_cost) lines[+t.dataset.i].unit_cost = L.itemsById[t.value].cost || '';
-    keep(); draw(); } };
+    keep(); if (t.dataset.f === 'item_id') draw(); else totals(); } };
+  b.oninput = e => { if (e.target.id === 'p_paid' || e.target.dataset.f === 'qty' || e.target.dataset.f === 'unit_cost') { if (e.target.dataset.f) lines[+e.target.dataset.i][e.target.dataset.f] = e.target.value; totals(); } };
   b.onclick = safe(async e => {
     const a = e.target.closest('[data-a],[data-rm]'); if (!a) return;
     if (a.dataset.rm !== undefined) { keep(); lines.splice(+a.dataset.rm, 1); if (!lines.length) lines.push({ item_id: '', qty: '', unit_cost: '' }); draw(); }
@@ -74,7 +81,7 @@ function purchaseModal(after) {
     else if (a.dataset.a === 'ok') {
       keep();
       const items = lines.filter(l => l.item_id && +l.qty > 0).map(l => ({ item_id: +l.item_id, qty: +l.qty, unit_cost: +l.unit_cost || 0 }));
-      await api('/purchases', 'POST', { supplier_id: b._sup || null, ref: b._ref, day: b._day, note: b._note, items });
+      await api('/purchases', 'POST', { supplier_id: b._sup || null, ref: b._ref, day: b._day, note: b._note, paid: b._paid, items });
       closeModal(); toast('Purchase saved, stock updated', 'ok'); await loadLookups(); if (after) after();
     }
   });
@@ -82,13 +89,19 @@ function purchaseModal(after) {
 route('purchases', 'Purchases', 'manager', async el => {
   const st = { from: today().slice(0, 8) + '01', to: today() };
   const draw = safe(async () => {
-    const rows = await api(`/purchases?from=${st.from}&to=${st.to}`), tot = rows.reduce((a, r) => a + r.total, 0);
+    const rows = await api(`/purchases?from=${st.from}&to=${st.to}`), act = rows.filter(r => !r.voided), tot = act.reduce((a, r) => a + r.total, 0), owed = act.reduce((a, r) => a + r.total - r.paid, 0);
     el.innerHTML = `<div class="card"><div class="row"><div><label>From</label><input type="date" id="pf" value="${st.from}"></div><div><label>To</label><input type="date" id="pt" value="${st.to}"></div><div class="auto"><button data-a="buy">🛒 Receive purchase</button></div></div></div>
-    <div class="stats"><div class="stat"><small>Purchased in period</small><b>${fmt(tot)}</b><span class="d mut">${rows.length} purchases</span></div></div>
-    <div class="card"><div class="tbl"><table><tr><th>Date</th><th>Supplier</th><th>Bill no.</th><th>Items</th><th>By</th><th class="r">Total</th></tr>
-    ${rows.map(r => `<tr><td>${dt(r.ts)}</td><td>${esc(r.supplier_name || '')}</td><td>${esc(r.ref || '')}</td><td>${r.items.map(i => `${esc(i.name)} × ${i.qty} @ ${i.unit_cost}`).join('<br>')}</td><td>${esc(r.user_name || '')}</td><td class="r"><b>${fmt(r.total)}</b></td></tr>`).join('') || '<tr><td colspan="6" class="empty">No purchases in this period.</td></tr>'}</table></div></div>`;
+    <div class="stats"><div class="stat"><small>Purchased in period</small><b>${fmt(tot)}</b><span class="d mut">${act.length} purchases</span></div><div class="stat"><small>Unpaid on these bills</small><b class="${owed > 0.005 ? 'down' : ''}">${fmt(owed)}</b></div></div>
+    <div class="card"><div class="tbl"><table><tr><th>Date</th><th>Supplier</th><th>Bill no.</th><th>Items</th><th>By</th><th class="r">Total</th><th class="r">Paid</th><th class="r">Owed</th><th></th></tr>
+    ${rows.map(r => `<tr class="${r.voided ? 'mut' : ''}" style="${r.voided ? 'text-decoration:line-through' : ''}"><td>${dt(r.ts)}</td><td>${esc(r.supplier_name || '')}</td><td>${esc(r.ref || '')}</td><td>${r.items.map(i => `${esc(i.name)} × ${i.qty} @ ${i.unit_cost}`).join('<br>')}</td><td>${esc(r.user_name || '')}</td><td class="r"><b>${fmt(r.total)}</b></td><td class="r">${fmt(r.paid)}</td><td class="r ${r.total - r.paid > 0.005 && !r.voided ? 'down' : ''}">${fmt(r.total - r.paid)}</td><td class="r">${r.voided ? '<span class="pill bad">Cancelled</span>' : `<button class="sm sec" data-void="${r.id}">Cancel</button>`}</td></tr>`).join('') || '<tr><td colspan="9" class="empty">No purchases in this period.</td></tr>'}</table></div></div>`;
     $('#pf', el).onchange = e => { st.from = e.target.value; draw(); }; $('#pt', el).onchange = e => { st.to = e.target.value; draw(); };
-    el.onclick = e => { if (e.target.closest('[data-a=buy]')) purchaseModal(draw); };
+    el.onclick = safe(async e => {
+      if (e.target.closest('[data-a=buy]')) purchaseModal(draw);
+      const v = e.target.closest('[data-void]'); if (!v) return;
+      if (!await confirmBox('Cancel this purchase? The stock it added will be taken back out.', 'Cancel purchase')) return;
+      await api(`/inventory/purchases/${v.dataset.void}/void`, 'POST', {}); toast('Purchase cancelled', 'ok'); await loadLookups(); draw();
+    });
   });
   await draw();
+  if (sessionStorage.getItem('pos_buy')) { sessionStorage.removeItem('pos_buy'); purchaseModal(draw); }
 });
