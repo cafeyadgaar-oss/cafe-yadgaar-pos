@@ -25,7 +25,7 @@ function receiptHTML(s) {
   ${s.tax ? `<div class="l"><span>${esc(S.tax_label)} (${esc(S.tax_rate)}%)</span><span>${s.tax}</span></div>` : ''}
   ${s.delivery ? `<div class="l"><span>${lb('Delivery', 'delivery')}</span><span>${s.delivery}</span></div>` : ''}
   <div class="l big"><span>${lb('TOTAL', 'total')}</span><span>${esc(cur)} ${s.total}</span></div>
-  ${s.status === 'paid' && s.method === 'Udhaar' ? `<div class="c big">${lb('ON CREDIT (UDHAAR)', 'credit')}</div><div class="c">${lb('Amount to be paid later', 'later')}</div>` : s.status === 'paid' ? `<div class="l"><span>${lb('Paid', 'paid')} (${s.method})</span><span>${s.paid}</span></div>${s.change ? `<div class="l"><span>${lb('Change', 'change')}</span><span>${s.change}</span></div>` : ''}` : `<div class="c">** ${lb('NOT PAID', 'unpaid')} **</div>`}<hr>
+  ${s.status === 'paid' && s.method === 'Udhaar' ? `<div class="c big">${lb('ON CREDIT (UDHAAR)', 'credit')}</div><div class="c">** ${lb('NOT PAID', 'unpaid')} **</div><div class="c">${esc(s.customer_name || '')}</div><div class="c">${lb('Amount to be paid later', 'later')}</div>` : s.status === 'paid' ? `<div class="l"><span>${lb('Paid', 'paid')} (${s.method})</span><span>${s.paid}</span></div>${s.change ? `<div class="l"><span>${lb('Change', 'change')}</span><span>${s.change}</span></div>` : ''}` : `<div class="c">** ${lb('NOT PAID', 'unpaid')} **</div>`}<hr>
   <div class="c">${foot}</div></div>`;
 }
 function kotHTML(s) {
@@ -282,28 +282,40 @@ async function payModal() {
   const quicks = [...new Set([total, Math.ceil(total / 100) * 100, Math.ceil(total / 500) * 500, Math.ceil(total / 1000) * 1000, Math.ceil(total / 5000) * 5000])].filter(v => v >= total).slice(0, 5);
   $('#qk', b).innerHTML = quicks.map(v => `<button class="sec sm" data-v="${v}">${v === total ? 'Exact' : v}</button>`).join('');
   amt.oninput = upd; amt.focus(); amt.select();
-  let udOk = true;
+  let udOk = true, target = P.customer || !P.waiter_id ? 'customer' : 'waiter', wid = P.waiter_id || '';
   const udInfo = async () => {
     const box = $('#udbox', b); box.style.display = method === 'Udhaar' ? '' : 'none'; udOk = true;
     if (method !== 'Udhaar') return;
-    if (!P.customer) { udOk = false; box.innerHTML = '<div class="infobox down"><b>Choose a customer first.</b> Close this window, pick the customer on the Sell screen, then try again.</div>'; return; }
+    const waiters = L.waiters.filter(w => w.active);
+    const head = `<div class="paym" style="grid-template-columns:repeat(2,1fr);margin-bottom:8px"><button data-t="customer" class="${target === 'customer' ? 'on' : ''}">👤 Customer</button><button data-t="waiter" class="${target === 'waiter' ? 'on' : ''}">🧑‍🍳 Waiter (tea / staff)</button></div>`;
+    if (target === 'waiter') {
+      if (!waiters.length) { udOk = false; box.innerHTML = head + '<div class="infobox down">No waiters yet. Add them under Catalog → Waiters.</div>'; return; }
+      const info = wid ? await api('/udhaar/waiter-account/' + wid) : { balance: 0 };
+      box.innerHTML = head + `<label>Charge to waiter</label><select id="wsel"><option value="">Choose waiter…</option>${waiters.map(w => `<option value="${w.id}" ${+wid === w.id ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>
+       ${wid ? `<div class="infobox" style="margin-top:8px">This bill goes on <b>${esc(L.waiters.find(w => w.id === +wid).name)}</b>'s credit account. It is <b>not paid</b> yet.<br>Current balance: ${fmt(info.balance)} · This bill: ${fmt(total)}<br><b>New balance: ${fmt(info.balance + total)}</b><br><small class="mut">The waiter pays later by Cash or Online (Udhaar page → Receive payment).</small></div>` : ''}`;
+      udOk = !!wid; return;
+    }
+    if (!P.customer) { udOk = false; box.innerHTML = head + '<div class="infobox down"><b>Choose a customer first.</b> Close this window and pick the customer on the Sell screen, or charge it to a waiter.</div>'; return; }
     const d = await api('/udhaar/customers/' + P.customer.id), lim = d.customer.credit_limit;
     const after = d.balance + total;
     if (lim > 0 && after > lim + 0.005) udOk = false;
-    box.innerHTML = `<div class="infobox"><b>${esc(P.customer.name)}</b> will owe this bill on credit.<br>Current balance: ${fmt(d.balance)} · This bill: ${fmt(total)}<br><b>New balance: ${fmt(after)}</b>${lim > 0 ? ` (limit ${fmt(lim)})` : ''}${udOk ? '' : '<br><span class="down">Over the credit limit. A manager can raise it on the Customers page.</span>'}</div>`;
+    box.innerHTML = head + `<div class="infobox"><b>${esc(P.customer.name)}</b> will owe this bill on credit.<br>Current balance: ${fmt(d.balance)} · This bill: ${fmt(total)}<br><b>New balance: ${fmt(after)}</b>${lim > 0 ? ` (limit ${fmt(lim)})` : ''}${udOk ? '' : '<br><span class="down">Over the credit limit. A manager can raise it on the Customers page.</span>'}</div>`;
   };
+  b.onchange = safe(async e => { if (e.target.id === 'wsel') { wid = e.target.value; await udInfo(); } });
   b.onclick = safe(async e => {
     const t = e.target;
     if (t.dataset.m) { method = t.dataset.m; $$('.paym button', b).forEach(x => x.classList.toggle('on', x === t)); $('#cashbox', b).style.display = method === 'Cash' ? '' : 'none'; await udInfo(); }
+    if (t.dataset.t) { target = t.dataset.t; await udInfo(); }
     if (t.dataset.v) { amt.value = t.dataset.v; upd(); }
     const a = t.closest('[data-a]'); if (!a) return;
     if (a.dataset.a === 'x') closeModal();
     if (a.dataset.a === 'ok' && !busy) {
-      if (method === 'Udhaar' && !P.customer) return toast('Choose a customer for udhaar', 'err');
+      if (method === 'Udhaar' && target === 'waiter' && !wid) return toast('Choose the waiter this bill is charged to', 'err');
+      if (method === 'Udhaar' && target === 'customer' && !P.customer) return toast('Choose a customer for udhaar', 'err');
       if (method === 'Udhaar' && !udOk) return toast('Over the customer credit limit', 'err');
       busy = true; a.disabled = true;
       try {
-        const body = { ...saleBody(), pay: { method, amount: method === 'Udhaar' ? total : (+amt.value || 0) } };
+        const body = { ...saleBody(), pay: { method, amount: method === 'Udhaar' ? total : (+amt.value || 0), waiter_id: method === 'Udhaar' && target === 'waiter' ? +wid : undefined } };
         const sale = P.saleId ? await api('/sales/' + P.saleId, 'PUT', body) : await api('/sales', 'POST', body);
         P = newP(); closeModal(); await loadLookups().catch(() => { }); go(); showDoc(sale, 'receipt', `Order #${pad4(sale.no)} paid`);
         if (L.settings.auto_print === '1') printDoc(sale, 'receipt', receiptHTML(sale), drawerWanted(sale));
@@ -366,18 +378,21 @@ route('kds', 'Kitchen Display', 'cashier', async el => {
 
 /* ====================== history ====================== */
 const statusPill = s => `<span class="pill ${s === 'paid' ? 'ok' : s === 'void' ? 'bad' : 'warn'}">${s}</span>`;
+/* a bill put on credit is never shown as "paid" until the customer's payments cover it */
+const PAYST = { paid: ['ok', 'Paid'], open: ['warn', 'Open'], void: ['bad', 'Void'], credit_unpaid: ['bad', 'On credit · NOT paid'], credit_part: ['warn', 'Credit · part paid'], credit_cleared: ['ok', 'Credit · cleared'] };
+const salePill = r => { const [c, t] = PAYST[r.pay_status || r.status] || ['warn', r.status]; return `<span class="pill ${c}">${t}</span>`; };
 route('history', 'Sale History', 'cashier', async el => {
   const st = { from: today(), to: today(), status: '', q: '' };
   const draw = safe(async () => {
     const p = new URLSearchParams(Object.entries(st).filter(([, v]) => v)).toString();
     const rows = await api('/sales?' + p);
-    const paid = rows.filter(r => r.status === 'paid');
-    $('#hres', el).innerHTML = `<p class="mut">${rows.length}${rows.length >= 300 ? '+ (latest 300 shown, narrow the dates)' : ''} orders · paid total <b>${fmt(paid.reduce((a, r) => a + r.total, 0))}</b> · <button class="sm sec" data-csv="1">⬇ Export CSV</button></p><div class="tbl"><table><tr><th>#</th><th>Time</th><th>Type</th><th>Customer</th><th>Cashier</th><th>Payment</th><th>Status</th><th class="r">Total</th><th></th></tr>
-    ${rows.map(r => `<tr><td>${pad4(r.no)}</td><td>${dt(r.ts)}</td><td>${TYPE[r.type]}${r.table_name ? ' · T' + esc(r.table_name) : ''}</td><td>${esc(r.customer_name)}</td><td>${esc(r.user_name)}</td><td>${esc(r.method || '')}</td><td>${statusPill(r.status)}</td><td class="r">${fmt(r.total)}</td><td class="acts r"><button class="sm sec" data-id="${r.id}">View</button></td></tr>`).join('') || '<tr><td class="empty" colspan="9">No orders.</td></tr>'}</table></div>`;
+    const paid = rows.filter(r => r.status === 'paid' && r.method !== 'Udhaar'), onCredit = rows.filter(r => r.status === 'paid' && r.method === 'Udhaar');
+    $('#hres', el).innerHTML = `<p class="mut">${rows.length}${rows.length >= 300 ? '+ (latest 300 shown, narrow the dates)' : ''} orders · paid <b>${fmt(paid.reduce((a, r) => a + r.total, 0))}</b>${onCredit.length ? ` · on credit <b class="down">${fmt(onCredit.reduce((a, r) => a + r.total, 0))}</b> (${onCredit.length})` : ''} · <button class="sm sec" data-csv="1">⬇ Export CSV</button></p><div class="tbl"><table><tr><th>#</th><th>Time</th><th>Type</th><th>Customer</th><th>Cashier</th><th>Payment</th><th>Status</th><th class="r">Total</th><th></th></tr>
+    ${rows.map(r => `<tr><td>${pad4(r.no)}</td><td>${dt(r.ts)}</td><td>${TYPE[r.type]}${r.table_name ? ' · T' + esc(r.table_name) : ''}</td><td>${esc(r.customer_name)}</td><td>${esc(r.user_name)}</td><td>${esc(r.method || '')}</td><td>${salePill(r)}${r.credit_due > 0.005 ? `<br><small class="down">due ${fmt(r.credit_due)}</small>` : ''}</td><td class="r">${fmt(r.total)}</td><td class="acts r"><button class="sm sec" data-id="${r.id}">View</button></td></tr>`).join('') || '<tr><td class="empty" colspan="9">No orders.</td></tr>'}</table></div>`;
   });
   el.innerHTML = `<div class="card"><div class="row"><div><label>From</label><input type="date" id="hf" value="${st.from}"></div><div><label>To</label><input type="date" id="ht" value="${st.to}"></div>
    <div class="auto" style="align-self:end"><button class="sec sm" data-q="0,0">Today</button> <button class="sec sm" data-q="-1,-1">Yesterday</button> <button class="sec sm" data-q="-6,0">7 days</button> <button class="sec sm" data-q="m">This month</button> <button class="sec sm" data-q="all">All time</button></div>
-   <div><label>Status</label><select id="hs"><option value="">All</option><option value="paid">Paid</option><option value="open">Open</option><option value="void">Void</option></select></div><div><label>Search # / customer / note</label><input id="hq"></div></div><div id="hres"></div></div>`;
+   <div><label>Status</label><select id="hs"><option value="">All</option><option value="paid">Paid (cash / card / online)</option><option value="credit">On credit (udhaar)</option><option value="open">Open</option><option value="void">Void</option></select></div><div><label>Search # / customer / note</label><input id="hq"></div></div><div id="hres"></div></div>`;
   const bind = (id, k) => $('#' + id, el).onchange = e => { st[k] = e.target.value; draw(); };
   bind('hf', 'from'); bind('ht', 'to'); bind('hs', 'status');
   let t; $('#hq', el).oninput = e => { clearTimeout(t); t = setTimeout(() => { st.q = e.target.value; draw(); }, 250); };
@@ -388,19 +403,19 @@ route('history', 'Sale History', 'cashier', async el => {
       if (v === 'all') { st.from = '2000-01-01'; st.to = today(); } else if (v === 'm') { st.from = today().slice(0, 8) + '01'; st.to = today(); } else { const [a, b] = v.split(',').map(Number); st.from = off(a); st.to = off(b); }
       $('#hf', el).value = st.from; $('#ht', el).value = st.to; return draw();
     }
-    if (e.target.closest('[data-csv]')) { const rows = await api('/sales?' + new URLSearchParams(Object.entries(st).filter(([, v]) => v)).toString() + '&limit=1000'); return csvDownload(`sales_${st.from}_${st.to}.csv`, ['No', 'Date', 'Type', 'Customer', 'Cashier', 'Payment', 'Status', 'Total'], rows.map(r => [r.no, dt(r.ts), TYPE[r.type], r.customer_name || '', r.user_name || '', r.method || '', r.status, r.total])); }
+    if (e.target.closest('[data-csv]')) { const rows = await api('/sales?' + new URLSearchParams(Object.entries(st).filter(([, v]) => v)).toString() + '&limit=1000'); return csvDownload(`sales_${st.from}_${st.to}.csv`, ['No', 'Date', 'Type', 'Customer', 'Cashier', 'Payment', 'Status', 'Total'], rows.map(r => [r.no, dt(r.ts), TYPE[r.type], r.customer_name || '', r.user_name || '', r.method || '', (PAYST[r.pay_status || r.status] || [0, r.status])[1], r.total])); }
     const b = e.target.closest('[data-id]'); if (b) await saleModal(+b.dataset.id, draw);
   });
   draw();
 });
 async function saleModal(id, refresh) {
   const s = await api('/sales/' + id);
-  const b = modal(`<h3>Order #${pad4(s.no)} ${statusPill(s.status)}</h3>
+  const b = modal(`<h3>Order #${pad4(s.no)} ${salePill(s)}</h3>
    <p class="mut">${TYPE[s.type]}${s.table_name ? ' · Table ' + esc(s.table_name) : ''} · ${dt(s.ts)} · ${esc(s.user_name)}${s.waiter_name ? ' · Waiter ' + esc(s.waiter_name) : ''}${s.rider_name ? ' · Rider ' + esc(s.rider_name) : ''}${s.customer_name ? ' · ' + esc(s.customer_name) : ''}</p>
    ${s.void_reason ? `<p><b>Void reason:</b> ${esc(s.void_reason)}</p>` : ''}${s.note ? `<p><b>Note:</b> ${esc(s.note)}</p>` : ''}
    <table>${s.items.map(i => `<tr><td>${i.qty} × ${esc(i.name)}${i.size ? ' (' + esc(i.size) + ')' : ''}<br><small class="mut">${esc([i.modifiers, i.note].filter(Boolean).join(' · '))}</small></td><td class="r">${fmt(i.line_total)}${i.returned_qty ? `<br><small class="down">${i.returned_qty} returned</small>` : ''}</td></tr>`).join('')}</table>
    <div class="tot"><span>Discounts</span><span>${fmt(s.line_promo + s.discount)}</span></div><div class="tot"><span>Tax + service + delivery</span><span>${fmt(s.tax + s.service + s.delivery)}</span></div>
-   <div class="tot g"><span>Total</span><span>${fmt(s.total)}</span></div>${s.returns_total ? `<div class="tot down"><span>Refunded</span><span>− ${fmt(s.returns_total)}</span></div>` : ''}
+   <div class="tot g"><span>Total</span><span>${fmt(s.total)}</span></div>${s.pay_status && s.pay_status.startsWith('credit') ? `<div class="infobox"><b>Not paid at the counter</b>: charged to <b>${esc(s.customer_name || '')}</b> on credit.<br>Paid back so far: ${fmt(s.credit_paid)} · <b class="${s.credit_due > 0.005 ? 'down' : 'up'}">Still due: ${fmt(s.credit_due)}</b></div>` : ''}${s.returns_total ? `<div class="tot down"><span>Refunded</span><span>− ${fmt(s.returns_total)}</span></div>` : ''}
    <div class="mfoot"><button class="sec" data-a="x">Close</button>${s.status === 'open' ? '<button class="sec" data-a="open">Open in Sell</button>' : ''}${s.status === 'paid' && can('manager') ? '<button class="sec" data-a="ret">Return items</button>' : ''}${s.status !== 'void' && can('manager') && !s.returns_total ? '<button class="bad" data-a="void">Void</button>' : ''}<button data-a="rc">Receipt</button></div>`);
   b.onclick = safe(async e => {
     const a = e.target.closest('[data-a]'); if (!a) return;

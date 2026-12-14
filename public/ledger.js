@@ -45,7 +45,7 @@ async function statementModal(cid, after) {
   const b = modal(`<h3>${esc(c.name)} <small class="mut">${esc(c.phone || '')}</small></h3>
    <div class="stats" style="margin-bottom:8px"><div class="stat"><small>Balance due</small><b class="${d.balance > 0 ? 'down' : ''}">${fmt(d.balance)}</b></div><div class="stat"><small>Credit limit</small><b>${c.credit_limit ? fmt(c.credit_limit) : 'No limit'}</b></div></div>
    <div class="tbl" style="max-height:42vh"><table><tr><th>Date</th><th>Details</th><th class="r">Amount</th><th class="r">Balance</th></tr>
-   ${[...d.entries].reverse().map(e => `<tr><td>${dt(e.ts)}</td><td>${esc(ENTRY[e.type])}${e.sale_no ? ' #' + pad4(e.sale_no) : ''}${e.method && e.type !== 'sale' ? ' · ' + esc(e.method) : ''}${e.note ? `<br><small class="mut">${esc(e.note)}</small>` : ''}</td>
+   ${[...d.entries].reverse().map(e => `<tr><td>${dt(e.ts)}</td><td>${esc(ENTRY[e.type])}${e.sale_no ? ' #' + pad4(e.sale_no) : ''}${e.method && e.type !== 'sale' ? ' · ' + esc(e.method) : ''}${e.type === 'sale' && e.credit_due !== undefined ? (e.credit_due <= 0.005 ? ' <span class="pill ok">cleared</span>' : e.credit_paid > 0.005 ? ` <span class="pill warn">part paid · due ${fmt(e.credit_due)}</span>` : ' <span class="pill bad">unpaid</span>') : ''}${e.note ? `<br><small class="mut">${esc(e.note)}</small>` : ''}</td>
    <td class="r ${e.amount > 0 ? 'down' : 'up'}">${e.amount > 0 ? '+' : '−'} ${fmt(Math.abs(e.amount))}</td><td class="r">${fmt(e.balance)}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">No entries yet.</td></tr>'}</table></div>
    <div class="mfoot" style="flex-wrap:wrap"><button class="sec" data-a="x">Close</button><button class="sec" data-a="print">🖨 Print</button>
    ${d.balance > 0 && c.phone ? '<button class="sec" data-a="wa">💬 WhatsApp reminder</button>' : ''}${can('manager') ? '<button class="sec" data-a="adj">± Adjust</button>' : ''}${d.balance > 0 ? '<button class="ok" data-a="pay">Receive payment</button>' : ''}</div>`, 'wide');
@@ -64,7 +64,7 @@ async function receivePaymentModal(cid, after) {
   let method = 'Cash', busy = false;
   const b = modal(`<h3>Receive payment · ${esc(c.name)}</h3><div class="tot g" style="border:0;margin:0"><span>Balance due</span><span>${fmt(d.balance)}</span></div>
    <label>Amount received</label><input id="pa" type="number" min="0" step="any" value="${d.balance}"><div class="quick"><button class="sec sm" data-v="${d.balance}">Full amount</button>${d.balance >= 200 ? `<button class="sec sm" data-v="${Math.round(d.balance / 2)}">Half</button>` : ''}</div>
-   <label>Method</label><div class="paym" style="grid-template-columns:repeat(3,1fr)">${['Cash', 'Card', 'Online'].map(m => `<button data-m="${m}" class="${m === method ? 'on' : ''}">${m}</button>`).join('')}</div>
+   <label>Method</label><div class="paym" style="grid-template-columns:repeat(${d.waiter_id ? 2 : 3},1fr)">${(d.waiter_id ? ['Cash', 'Online'] : ['Cash', 'Card', 'Online']).map(m => `<button data-m="${m}" class="${m === method ? 'on' : ''}">${m}</button>`).join('')}</div>
    <label>Note (optional)</label><input id="pn" placeholder="e.g. paid by his brother">
    <div class="tot" style="margin-top:10px"><span>Balance after this payment</span><b id="pafter">${fmt(0)}</b></div>
    <div class="mfoot"><button class="sec" data-a="x">Cancel</button><button class="ok" data-a="ok">Save payment</button></div>`);
